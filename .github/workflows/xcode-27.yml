@@ -1,7 +1,8 @@
 name: xcode-27
 
-# Compile check with Xcode 27 (iOS 27 SDK): every push to any branch, every PR,
-# and manual runs. Builds the Release configuration for a generic iOS device,
+# Compile check on GitHub's Xcode 27 runner image (runner label `xcode-27`,
+# macOS 27 + Xcode 27 + iOS 27 SDK): every push to any branch, every PR, and
+# manual runs. Builds the Release configuration for a generic iOS device,
 # unsigned, and reports Swift / Metal errors and warnings in the job summary.
 # The IPA itself is still produced by build-ipa.yml.
 
@@ -21,7 +22,7 @@ env:
 jobs:
   build:
     name: Build with Xcode 27
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
 
     steps:

@@ -101,7 +101,7 @@ Every push to `main`, every PR, and manual runs (`workflow_dispatch`) build an *
 
 The IPA is not code-signed. It has to be re-signed before it will install, for example with AltStore, Sideloadly or your own certificate.
 
-`xcode-27.yml` is a compile check with Xcode 27 and the iOS 27 SDK. It runs on every push to any branch, every PR and manual runs, and builds Release for a generic iOS device, unsigned. The job summary lists Swift / Metal errors and warnings, and the full log is attached as `xcode-27-build-log`. The job fails with a clear message if the runner image has no Xcode 27.
+`xcode-27.yml` is a compile check on GitHub's Xcode 27 runner image (runner label `xcode-27`: macOS 27, Xcode 27, iOS 27 SDK). It runs on every push to any branch, every PR and manual runs, and builds Release for a generic iOS device, unsigned. The job summary lists Swift / Metal errors and warnings, and the full log is attached as `xcode-27-build-log`. The job fails with a clear message if the runner image has no Xcode 27.
 
 ## Controls
 
