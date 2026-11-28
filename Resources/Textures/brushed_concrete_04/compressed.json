@@ -1,0 +1,41 @@
+{
+ "brushed_concrete_04_diff_1k.ktx": {
+  "source": "brushed_concrete_04_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.4157,
+   0.3725,
+   0.3333
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "brushed_concrete_04_nor_gl_1k.ktx": {
+  "source": "brushed_concrete_04_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "brushed_concrete_04_rough_1k.ktx": {
+  "source": "brushed_concrete_04_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.7725,
+   0.7725,
+   0.7725
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

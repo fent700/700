@@ -1,0 +1,41 @@
+{
+ "asphalt_02_diff_1k.ktx": {
+  "source": "asphalt_02_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.3686,
+   0.3686,
+   0.349
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "asphalt_02_nor_gl_1k.ktx": {
+  "source": "asphalt_02_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "asphalt_02_rough_1k.ktx": {
+  "source": "asphalt_02_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.7686,
+   0.7686,
+   0.7686
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

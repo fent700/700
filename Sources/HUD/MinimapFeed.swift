@@ -1,0 +1,88 @@
+import Foundation
+import simd
+
+/// Hand-off between the game loop (writer, every frame) and the SwiftUI
+/// minimap (reader, 30 Hz on the main thread). Deliberately not an
+/// ObservableObject: the minimap polls it from a TimelineView, so publishing
+/// never triggers SwiftUI diffing. Fixed-capacity storage, so the writer side
+/// doesn't allocate.
+final class MinimapFeed: @unchecked Sendable {
+    enum BlipKind: UInt8 {
+        case traffic
+        case parkedCar
+        case pedestrian
+    }
+
+    struct Blip {
+        var x: Float = 0
+        var z: Float = 0
+        var kind: BlipKind = .traffic
+    }
+
+    struct Snapshot {
+        var isLive = false
+        var player = SIMD2<Float>(0, 0)
+        /// Unit vector the player / car faces (world x, z).
+        var heading = SIMD2<Float>(0, 1)
+        /// Unit vector the camera looks along (world x, z); the map rotates so this points up.
+        var cameraForward = SIMD2<Float>(0, -1)
+        var speedKmh: Float = 0
+        var blips: [Blip] = []
+    }
+
+    static let capacity = 48
+
+    private let lock = NSLock()
+    private var live = false
+    private var player = SIMD2<Float>(0, 0)
+    private var heading = SIMD2<Float>(0, 1)
+    private var cameraForward = SIMD2<Float>(0, -1)
+    private var speedKmh: Float = 0
+    private var blips = ContiguousArray<Blip>(repeating: Blip(), count: MinimapFeed.capacity)
+    private var blipCount = 0
+    private var staticRoads: RoadNetwork?
+
+    /// Static map content, set once when the world is built.
+    var roads: RoadNetwork? {
+        get { lock.withLock { staticRoads } }
+        set { lock.withLock { staticRoads = newValue } }
+    }
+
+    // MARK: Writer (game loop)
+
+    /// Starts a frame: player state, and clears the blips.
+    func begin(player: SIMD3<Float>, heading: SIMD3<Float>, cameraForward: SIMD3<Float>, speedKmh: Float) {
+        lock.lock()
+        live = true
+        self.player = SIMD2<Float>(player.x, player.z)
+        self.heading = MinimapFeed.flat(heading, fallback: self.heading)
+        self.cameraForward = MinimapFeed.flat(cameraForward, fallback: self.cameraForward)
+        self.speedKmh = speedKmh
+        blipCount = 0
+        lock.unlock()
+    }
+
+    func add(_ position: SIMD3<Float>, kind: BlipKind) {
+        lock.lock()
+        if blipCount < MinimapFeed.capacity {
+            blips[blipCount] = Blip(x: position.x, z: position.z, kind: kind)
+            blipCount += 1
+        }
+        lock.unlock()
+    }
+
+    // MARK: Reader (main thread)
+
+    func snapshot() -> Snapshot {
+        lock.withLock {
+            Snapshot(isLive: live, player: player, heading: heading, cameraForward: cameraForward,
+                     speedKmh: speedKmh, blips: Array(blips[0..<blipCount]))
+        }
+    }
+
+    private static func flat(_ v: SIMD3<Float>, fallback: SIMD2<Float>) -> SIMD2<Float> {
+        let f = SIMD2<Float>(v.x, v.z)
+        let length = simd_length(f)
+        return length > 1e-4 ? f / length : fallback
+    }
+}

@@ -1,0 +1,138 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main, grand-dylan-auto-vi]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT: GrandDylanAutoVI.xcodeproj
+  SCHEME: GrandDylanAutoVI
+  APP_NAME: GrandDylanAutoVI
+  IPA_NAME: GrandDylanAutoVI.ipa
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write   # lets the last step publish results to the gda-ci-output branch
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Since Xcode 26 the Metal compiler is a separately installed component.
+      # Probe it with a trivial shader and only download it if the probe fails.
+      - name: Ensure Metal toolchain
+        timeout-minutes: 20
+        run: |
+          probe_src="$RUNNER_TEMP/probe.metal"
+          echo 'kernel void gda_probe() {}' > "$probe_src"
+          if xcrun -sdk iphoneos metal -c "$probe_src" -o "$RUNNER_TEMP/probe.air"; then
+            echo "Metal toolchain is available."
+          else
+            echo "Metal toolchain missing; downloading component..."
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk iphoneos metal -c "$probe_src" -o "$RUNNER_TEMP/probe.air"
+          fi
+
+      - name: Archive (Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/$APP_NAME.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package IPA
+        run: |
+          APP_PATH="$RUNNER_TEMP/$APP_NAME.xcarchive/Products/Applications/$APP_NAME.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::App bundle not found at $APP_PATH"
+            find "$RUNNER_TEMP/$APP_NAME.xcarchive" -maxdepth 4 || true
+            exit 1
+          fi
+
+          STAGING="$RUNNER_TEMP/ipa"
+          rm -rf "$STAGING"
+          mkdir -p "$STAGING/Payload"
+          ditto "$APP_PATH" "$STAGING/Payload/$APP_NAME.app"
+
+          rm -f "$GITHUB_WORKSPACE/$IPA_NAME"
+          (cd "$STAGING" && zip -qry "$GITHUB_WORKSPACE/$IPA_NAME" Payload)
+
+          ls -lh "$GITHUB_WORKSPACE/$IPA_NAME"
+          unzip -l "$GITHUB_WORKSPACE/$IPA_NAME"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: GrandDylanAutoVI-ipa
+          path: GrandDylanAutoVI.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+
+      # Mirrors the result onto a `gda-ci-output` branch (IPA split into <50 MB parts,
+      # build-log tail, status) so it can be fetched with plain git, no API token.
+      - name: Publish build output to gda-ci-output branch
+        if: always() && github.event_name != 'pull_request'
+        env:
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          OUT="$RUNNER_TEMP/ci-output"
+          rm -rf "$OUT" && mkdir -p "$OUT"
+          if [ -f "$GITHUB_WORKSPACE/$IPA_NAME" ]; then
+            (cd "$OUT" && split -b 45m "$GITHUB_WORKSPACE/$IPA_NAME" "$IPA_NAME.part-")
+            shasum -a 256 "$GITHUB_WORKSPACE/$IPA_NAME" | awk '{print $1}' > "$OUT/$IPA_NAME.sha256"
+          fi
+          if [ -f "$RUNNER_TEMP/xcodebuild.log" ]; then
+            tail -n 300 "$RUNNER_TEMP/xcodebuild.log" > "$OUT/xcodebuild-tail.log"
+            grep -E "(error|fatal error):" "$RUNNER_TEMP/xcodebuild.log" | sort -u | head -200 > "$OUT/errors.log" || true
+          fi
+          printf '%s %s %s\n' "$JOB_STATUS" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT/STATUS"
+          cd "$OUT"
+          git init -q
+          git checkout -q -b gda-ci-output
+          git add -A
+          git -c user.name="ci" -c user.email="ci@users.noreply.github.com" commit -qm "CI output for $GITHUB_SHA ($JOB_STATUS)"
+          git push -q -f "$REPO_URL" gda-ci-output

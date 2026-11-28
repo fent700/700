@@ -1,0 +1,41 @@
+{
+ "concrete_pavement_diff_1k.ktx": {
+  "source": "concrete_pavement_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.5059,
+   0.4627,
+   0.4078
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "concrete_pavement_nor_gl_1k.ktx": {
+  "source": "concrete_pavement_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "concrete_pavement_rough_1k.ktx": {
+  "source": "concrete_pavement_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.8627,
+   0.8627,
+   0.8627
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

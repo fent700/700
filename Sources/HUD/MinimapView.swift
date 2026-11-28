@@ -1,0 +1,133 @@
+import SwiftUI
+import simd
+
+/// GTA-style radar: rounded square, heading-up (the camera's view direction
+/// points up), with the road grid, beach and ocean, the player arrow in the
+/// centre, AI traffic and parked-car blips, and a north marker on the rim.
+/// Zooms out with speed.
+///
+/// Polls `MinimapFeed` at 30 Hz from a TimelineView and draws with Canvas, so
+/// game-loop updates never invalidate the SwiftUI view tree.
+struct MinimapView: View {
+    let feed: MinimapFeed
+    var size: CGFloat = 150
+
+    private static let land = Color(red: 0.13, green: 0.16, blue: 0.17)
+    private static let block = Color(red: 0.17, green: 0.2, blue: 0.21)
+    private static let road = Color(red: 0.62, green: 0.65, blue: 0.68)
+    private static let sand = Color(red: 0.62, green: 0.55, blue: 0.38)
+    private static let sea = Color(red: 0.16, green: 0.36, blue: 0.55)
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { _ in
+            Canvas { context, canvasSize in
+                draw(feed.snapshot(), roads: feed.roads, in: &context, size: canvasSize)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.black.opacity(0.55), lineWidth: 3)
+        )
+        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+    }
+
+    private func draw(_ snapshot: MinimapFeed.Snapshot, roads: RoadNetwork?,
+                      in context: inout GraphicsContext, size: CGSize) {
+        let rect = CGRect(origin: .zero, size: size)
+        context.fill(Path(rect), with: .color(MinimapView.land))
+        guard snapshot.isLive else { return }
+
+        // Metres visible from the centre to the edge: 85 m standing, up to 170 m at speed.
+        let radius = CGFloat(85 + min(max(snapshot.speedKmh, 0), 170) * 0.5)
+        let scale = (size.width / 2) / radius
+        let forward = snapshot.cameraForward
+        // World x → canvas x, world z → canvas y is an unmirrored top-down view;
+        // rotate so the camera's forward ends up pointing up the screen.
+        let rotation = -Double.pi / 2 - Double(atan2(forward.y, forward.x))
+
+        var world = context
+        world.translateBy(x: size.width / 2, y: size.height / 2)
+        world.rotate(by: .radians(rotation))
+        world.scaleBy(x: scale, y: scale)
+        world.translateBy(x: CGFloat(-snapshot.player.x), y: CGFloat(-snapshot.player.y))
+
+        if let roads {
+            let reach = CGFloat(roads.reach)
+            let far = CGFloat(roads.worldHalf) + 400
+            // Beach and sea to the east.
+            world.fill(Path(CGRect(x: CGFloat(roads.beachStart), y: -far,
+                                   width: CGFloat(roads.shoreX - roads.beachStart), height: far * 2)),
+                       with: .color(MinimapView.sand))
+            world.fill(Path(CGRect(x: CGFloat(roads.shoreX), y: -far, width: far * 2, height: far * 2)),
+                       with: .color(MinimapView.sea))
+            // City blocks.
+            let blockHalf = CGFloat(roads.blockSize / 2)
+            var blocks = Path()
+            for center in roads.blockCenters {
+                blocks.addRect(CGRect(x: CGFloat(center.x) - blockHalf, y: CGFloat(center.y) - blockHalf,
+                                      width: blockHalf * 2, height: blockHalf * 2))
+            }
+            world.fill(blocks, with: .color(MinimapView.block))
+            // Road grid.
+            var grid = Path()
+            for line in roads.lines {
+                let l = CGFloat(line)
+                grid.move(to: CGPoint(x: l, y: -reach))
+                grid.addLine(to: CGPoint(x: l, y: reach))
+                grid.move(to: CGPoint(x: -reach, y: l))
+                grid.addLine(to: CGPoint(x: reach, y: l))
+            }
+            world.stroke(grid, with: .color(MinimapView.road), lineWidth: CGFloat(roads.roadWidth) * 0.8)
+        }
+
+        // Blips (fixed screen size, so drawn after converting positions).
+        let toScreen: (Float, Float) -> CGPoint = { x, z in
+            let dx = Double(x - snapshot.player.x), dz = Double(z - snapshot.player.y)
+            let c = cos(rotation), s = sin(rotation)
+            return CGPoint(x: Double(size.width) / 2 + (dx * c - dz * s) * Double(scale),
+                           y: Double(size.height) / 2 + (dx * s + dz * c) * Double(scale))
+        }
+        for blip in snapshot.blips {
+            let p = toScreen(blip.x, blip.z)
+            guard rect.insetBy(dx: -4, dy: -4).contains(p) else { continue }
+            switch blip.kind {
+            case .traffic:
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)),
+                             with: .color(.white.opacity(0.85)))
+            case .parkedCar:
+                let square = Path(roundedRect: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8), cornerRadius: 2)
+                context.fill(square, with: .color(Color(red: 0.3, green: 0.6, blue: 1)))
+                context.stroke(square, with: .color(.black.opacity(0.6)), lineWidth: 1)
+            case .pedestrian:
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)),
+                             with: .color(.white.opacity(0.5)))
+            }
+        }
+
+        // North marker on the rim (world north = -z).
+        let northAngle = rotation - Double.pi / 2      // direction of world (0, -1) on screen
+        let rimRadius = Double(size.width) / 2 - 12
+        let n = CGPoint(x: Double(size.width) / 2 + cos(northAngle) * rimRadius,
+                        y: Double(size.height) / 2 + sin(northAngle) * rimRadius)
+        context.fill(Path(ellipseIn: CGRect(x: n.x - 8, y: n.y - 8, width: 16, height: 16)),
+                     with: .color(.black.opacity(0.65)))
+        context.draw(Text("N").font(.system(size: 10, weight: .heavy)).foregroundColor(.white), at: n)
+
+        // Player arrow: points where the player / car faces, relative to the camera.
+        let heading = snapshot.heading
+        let arrowAngle = Double(atan2(heading.y, heading.x)) + rotation
+        var arrow = Path()
+        arrow.move(to: CGPoint(x: 9, y: 0))
+        arrow.addLine(to: CGPoint(x: -6, y: -6))
+        arrow.addLine(to: CGPoint(x: -3, y: 0))
+        arrow.addLine(to: CGPoint(x: -6, y: 6))
+        arrow.closeSubpath()
+        var marker = context
+        marker.translateBy(x: size.width / 2, y: size.height / 2)
+        marker.rotate(by: .radians(arrowAngle))
+        marker.fill(arrow, with: .color(.white))
+        marker.stroke(arrow, with: .color(.black.opacity(0.7)), lineWidth: 1.2)
+    }
+}

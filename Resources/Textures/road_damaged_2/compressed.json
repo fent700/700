@@ -1,0 +1,41 @@
+{
+ "road_damaged_2_diff_1k.ktx": {
+  "source": "road_damaged_2_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.3529,
+   0.2627,
+   0.2
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "road_damaged_2_nor_gl_1k.ktx": {
+  "source": "road_damaged_2_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "road_damaged_2_rough_1k.ktx": {
+  "source": "road_damaged_2_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.8,
+   0.8,
+   0.8
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

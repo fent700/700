@@ -1,0 +1,41 @@
+{
+ "eucalyptus_bark_diff_1k.ktx": {
+  "source": "eucalyptus_bark_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.3373,
+   0.2784,
+   0.1961
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "eucalyptus_bark_nor_gl_1k.ktx": {
+  "source": "eucalyptus_bark_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "eucalyptus_bark_rough_1k.ktx": {
+  "source": "eucalyptus_bark_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.8078,
+   0.8078,
+   0.8078
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

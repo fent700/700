@@ -1,0 +1,54 @@
+{
+ "metal_plate_diff_1k.ktx": {
+  "source": "metal_plate_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.2471,
+   0.2039,
+   0.1176
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "metal_plate_metal_1k.ktx": {
+  "source": "metal_plate_metal_1k.jpg",
+  "role": "metalness",
+  "average": [
+   0.3765,
+   0.3765,
+   0.3765
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "metal_plate_nor_gl_1k.ktx": {
+  "source": "metal_plate_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "metal_plate_rough_1k.ktx": {
+  "source": "metal_plate_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.6157,
+   0.6157,
+   0.6157
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

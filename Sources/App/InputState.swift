@@ -1,0 +1,51 @@
+import Foundation
+import simd
+
+/// One frame's worth of player input.
+struct InputSnapshot {
+    /// Left thumbstick. x: right +, y: forward/up +. Magnitude 0 ... 1.
+    var move: SIMD2<Float> = .zero
+    /// Camera drag accumulated since the last frame, in screen points.
+    var look: SIMD2<Float> = .zero
+
+    // Held buttons
+    var sprint = false
+    var gas = false
+    var brake = false
+    var handbrake = false
+
+    // One-shot presses (cleared after each frame)
+    var jumpPressed = false
+    var interactPressed = false
+}
+
+/// Thread-safe bridge between the HUD (main thread) and the game loop
+/// (SceneKit render thread).
+final class InputState {
+    private let lock = NSLock()
+    private var current = InputSnapshot()
+
+    // MARK: HUD side (main thread)
+
+    func setMove(_ value: SIMD2<Float>) { lock.withLock { current.move = value } }
+    func addLook(_ delta: SIMD2<Float>) { lock.withLock { current.look += delta } }
+    func setSprint(_ isHeld: Bool) { lock.withLock { current.sprint = isHeld } }
+    func setGas(_ isHeld: Bool) { lock.withLock { current.gas = isHeld } }
+    func setBrake(_ isHeld: Bool) { lock.withLock { current.brake = isHeld } }
+    func setHandbrake(_ isHeld: Bool) { lock.withLock { current.handbrake = isHeld } }
+    func pressJump() { lock.withLock { current.jumpPressed = true } }
+    func pressInteract() { lock.withLock { current.interactPressed = true } }
+
+    // MARK: Game side (render thread)
+
+    /// Returns the current input and clears per-frame values (look delta, presses).
+    func consume() -> InputSnapshot {
+        lock.withLock {
+            let snapshot = current
+            current.look = .zero
+            current.jumpPressed = false
+            current.interactPressed = false
+            return snapshot
+        }
+    }
+}

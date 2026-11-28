@@ -1,0 +1,201 @@
+import Foundation
+import SceneKit
+import simd
+
+/// The playable world: the scene graph plus world-level systems.
+final class GameWorld {
+    let scene: SCNScene
+    let testBlock: SCNNode
+    let vehicles = VehicleSystem()
+    /// Time of day, sun / moon, sky dome, haze and image-based lighting.
+    let environment: EnvironmentController
+    /// Distance-based mesh / material switching for city chunks, cars and hero palms.
+    let lod: LODSystem
+    /// Estimated draw calls for the batched city at full detail (0 without a city).
+    let cityDrawCalls: Int
+
+    /// Pooled AI traffic and pedestrians (nil without a city).
+    let cityLife: CityLifeSystem?
+    /// Road graph (also drawn by the minimap).
+    let roads: RoadNetwork?
+
+    var sun: SCNNode { environment.sun }
+    private let lodLibrary: LODLibrary?
+
+    // Last frame's view, used by the traffic update that runs before physics.
+    private var lastFocus = SIMD3<Float>(0, 0, 9)
+    private var lastCameraForward = SIMD3<Float>(0, 0, -1)
+    private var lastOnFootPlayer: SIMD3<Float>?
+    private var lastDeltaTime: Float = 0
+    private static let groundRayOptions: [SCNPhysicsWorld.TestOption: Any] = [
+        .collisionBitMask: NSNumber(value: PhysicsCategory.walkable)
+    ]
+
+    /// Where the player starts (capsule centre), on the plaza south of the fountain.
+    let playerSpawnPoint = SIMD3<Float>(0, 1.2, 9)
+
+    /// Spin rate for the test block (radians per second).
+    private let testBlockSpinRate: Float = 0.35
+    private var testBlockAngle: Float = 0
+    private let water: SCNMaterial?
+    private var waterTime: Float = 0
+
+    /// Builds the world. Anything missing from `assets` falls back to a placeholder
+    /// (flat grey ground, no city, box car).
+    init(assets: GameAssets) {
+        let render = RenderSettings.current
+        let scene = SCNScene()
+        let timeOfDay = TimeOfDay(startHour: GameConfig.timeOfDayStartHour,
+                                  dayLengthMinutes: GameConfig.dayLengthMinutes,
+                                  cycles: GameConfig.timeOfDayCycles)
+        let environment = EnvironmentController(scene: scene, settings: render, timeOfDay: timeOfDay)
+        let lod = LODSystem(settings: render)
+
+        let size = CGFloat(GameConfig.worldSize)
+        let groundCollider = WorldBuilder.makeGroundCollider(size: size)
+        let walls = WorldBuilder.makeBoundaryWalls(size: size)
+        let testBlock = WorldBuilder.makeTestBlock(size: 2)
+
+        for node in [groundCollider, walls, testBlock] {
+            scene.rootNode.addChildNode(node)
+        }
+
+        if let city = assets.city {
+            // The city brings its own paved ground, beach and ocean.
+            for node in city.chunks + city.colliders + city.heroNodes {
+                scene.rootNode.addChildNode(node)
+            }
+            if let ocean = city.ocean {
+                scene.rootNode.addChildNode(ocean)
+            }
+            city.chunkLODs.forEach(lod.registerStatic)
+            if let library = assets.lod {
+                for palm in city.heroNodes {
+                    lod.registerDynamic(palm, library: library, radius: 3)
+                }
+            }
+        } else {
+            scene.rootNode.addChildNode(WorldBuilder.makeGround(size: size))
+        }
+
+        var cityLife: CityLifeSystem?
+        if let roads = assets.city?.roads {
+            let life = CityLifeSystem(scene: scene, roads: roads, vehicleModels: assets.vehicles.map { $0.model })
+            if let library = assets.lod {
+                // AI cars never use the full-detail meshes: mid detail is plenty for traffic.
+                for node in life.trafficNodes {
+                    lod.registerDynamic(node, library: library, radius: 2.5, minimumLevel: .mid)
+                }
+            }
+            cityLife = life
+        }
+
+        self.scene = scene
+        self.cityLife = cityLife
+        self.roads = assets.city?.roads
+        self.environment = environment
+        self.lod = lod
+        self.lodLibrary = assets.lod
+        self.testBlock = testBlock
+        self.cityDrawCalls = assets.city?.drawCallEstimate ?? 0
+        self.water = assets.city?.water
+
+        if assets.vehicles.isEmpty {
+            spawnVehicle(spec: .testCompact, model: nil, at: SIMD3<Float>(16.1, 0, 0), yaw: Float.pi)
+        } else {
+            for vehicle in assets.vehicles {
+                spawnVehicle(spec: vehicle.spec, model: vehicle.model, at: vehicle.spawnPosition, yaw: vehicle.spawnYaw)
+            }
+        }
+    }
+
+    // MARK: - Vehicles
+
+    /// Adds a drivable car to the scene and physics world. `position.y` is raised
+    /// so the wheels start just above the ground.
+    @discardableResult
+    func spawnVehicle(spec: VehicleSpec, model: VehicleModelAsset?, at position: SIMD3<Float>,
+                      yaw: Float) -> VehicleController {
+        let vehicle = VehicleController(spec: spec, model: model)
+        vehicle.node.simdPosition = SIMD3<Float>(position.x, max(position.y, vehicle.spawnHeight), position.z)
+        vehicle.node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        // The chassis must be in the scene before its physics behaviour is added.
+        scene.rootNode.addChildNode(vehicle.node)
+        scene.physicsWorld.addBehavior(vehicle.physicsVehicle)
+        vehicles.register(vehicle)
+        if let lodLibrary {
+            lod.registerDynamic(vehicle.node, library: lodLibrary, radius: 2.5)
+        }
+        return vehicle
+    }
+
+    // MARK: - Queries
+
+    /// True if a walkable surface lies within `distance` straight below `point`.
+    func hasGround(below point: SIMD3<Float>, within distance: Float) -> Bool {
+        let from = SCNVector3(x: point.x, y: point.y, z: point.z)
+        let to = SCNVector3(x: point.x, y: point.y - distance, z: point.z)
+        return !scene.physicsWorld.rayTestWithSegment(from: from, to: to, options: GameWorld.groundRayOptions).isEmpty
+    }
+
+    // MARK: - Update
+
+    /// Called on SceneKit's render thread once per frame, before physics.
+    func update(deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        lastDeltaTime = dt
+        environment.update(deltaTime: dt)
+        testBlockAngle = (testBlockAngle + testBlockSpinRate * dt).truncatingRemainder(dividingBy: 2 * Float.pi)
+        testBlock.simdEulerAngles = SIMD3<Float>(0, testBlockAngle, 0)
+
+        // Drift the ocean ripples (UVs are in metres; ripples tile every 8 m).
+        if let water {
+            waterTime = (waterTime + dt).truncatingRemainder(dividingBy: 800)
+            let scroll = SCNMatrix4MakeTranslation(waterTime * 0.05, waterTime * 0.03, 0)
+            water.normal.contentsTransform = SCNMatrix4Mult(SCNMatrix4MakeScale(1 / 8, 1 / 8, 1), scroll)
+        }
+
+        vehicles.update(deltaTime: deltaTime)
+        cityLife?.updateTraffic(deltaTime: dt, focus: lastFocus, cameraForward: lastCameraForward,
+                                onFootPlayer: lastOnFootPlayer, vehicles: vehicles,
+                                physicsWorld: scene.physicsWorld)
+    }
+
+    /// Called on SceneKit's render thread after physics, once the camera has
+    /// moved: sky dome follows the camera, exposure tracks the time of day,
+    /// every LOD entity re-checks its distance, pedestrians walk and the
+    /// minimap gets this frame's positions.
+    func updateView(camera: SCNNode, renderer: (any SCNSceneRenderer)?, player: PlayerController?,
+                    minimap: MinimapFeed?) {
+        environment.updateView(camera: camera)
+        let cameraPosition = camera.simdWorldPosition
+        lod.update(cameraPosition: cameraPosition)
+
+        let front = camera.simdWorldFront
+        let flat = SIMD3<Float>(front.x, 0, front.z)
+        if simd_length_squared(flat) > 1e-6 { lastCameraForward = simd_normalize(flat) }
+        let focus = player?.focusPosition ?? cameraPosition
+        lastFocus = focus
+        lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
+
+        cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
+                                    camera: camera, renderer: renderer)
+
+        if let minimap, let player {
+            minimap.begin(player: focus, heading: player.focusForward, cameraForward: lastCameraForward,
+                          speedKmh: abs(player.vehicleSpeedKmh))
+            cityLife?.writeBlips(to: minimap)
+            let driven = player.drivenVehicle
+            for vehicle in vehicles.vehicles where vehicle !== driven {
+                minimap.add(vehicle.worldPosition, kind: .parkedCar)
+            }
+        }
+    }
+
+    /// Applies a thermal / memory budget from `PerformanceGovernor`.
+    func apply(_ budget: PerformanceGovernor.Budget) {
+        environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
+        cityLife?.setBudget(CityLifeSystem.Budget(traffic: budget.traffic, pedestrians: budget.pedestrians))
+        lod.setDistanceScale(budget.lodScale)
+    }
+}

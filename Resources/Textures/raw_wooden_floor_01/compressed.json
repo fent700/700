@@ -1,0 +1,41 @@
+{
+ "raw_wooden_floor_01_diff_1k.ktx": {
+  "source": "raw_wooden_floor_01_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.7059,
+   0.5765,
+   0.4706
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "raw_wooden_floor_01_nor_gl_1k.ktx": {
+  "source": "raw_wooden_floor_01_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "raw_wooden_floor_01_rough_1k.ktx": {
+  "source": "raw_wooden_floor_01_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.7843,
+   0.7843,
+   0.7843
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

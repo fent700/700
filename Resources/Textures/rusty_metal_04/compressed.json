@@ -1,0 +1,41 @@
+{
+ "rusty_metal_04_diff_1k.ktx": {
+  "source": "rusty_metal_04_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.3608,
+   0.302,
+   0.2627
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "rusty_metal_04_nor_gl_1k.ktx": {
+  "source": "rusty_metal_04_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "rusty_metal_04_rough_1k.ktx": {
+  "source": "rusty_metal_04_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.8314,
+   0.8314,
+   0.8314
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}

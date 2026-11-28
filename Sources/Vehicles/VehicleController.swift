@@ -1,0 +1,389 @@
+import Foundation
+import SceneKit
+import UIKit
+import simd
+
+/// Arcade-sim car built on `SCNPhysicsVehicle`.
+///
+/// - 4 raycast wheels with suspension; front wheels steer, rear wheels drive (RWD).
+/// - Steering angle is lerped toward the target and reduced at speed.
+/// - Throttle accelerates; Brake slows down, then reverses once (nearly) stopped.
+/// - Handbrake locks the rear wheels, lowers rear grip and adds yaw assist → drifts.
+/// - Rights itself if left upside down.
+///
+/// The body is modelled facing +Z. SceneKit doesn't document which way positive
+/// engine force or steering angle points, so the controller checks both against
+/// the chassis's actual motion during the first seconds of driving and flips its
+/// sign multipliers if needed (`driveSign`, `steerSign`). If you already know
+/// your SDK's convention, set the defaults and mark them calibrated.
+final class VehicleController: Drivable {
+    let spec: VehicleSpec
+    let node: SCNNode
+    let physicsVehicle: SCNPhysicsVehicle
+
+    var input = VehicleInput()
+    var isOccupied = false
+    private(set) var speedKmh: Float = 0
+    /// Chassis-origin height that puts the wheels just above flat ground.
+    let spawnHeight: Float
+
+    private static let localForward = SIMD3<Float>(0, 0, 1)
+    private static let frontWheels = [0, 1]
+    private static let rearWheels = [2, 3]
+
+    private let doorLocalPositions: [SIMD3<Float>]
+    private var steeringAngle: Float = 0
+    private var isDrifting = false
+    private var flippedTime: Float = 0
+
+    // Self-calibration of SceneKit's sign conventions.
+    private var driveSign: Float = 1
+    private var steerSign: Float = 1
+    private var driveCalibrated = false
+    private var steerCalibrated = false
+    private var driveMismatchTime: Float = 0
+    private var steerMismatchTime: Float = 0
+
+    /// - Parameter model: loaded car model (chassis + 4 wheels). When present, the
+    ///   collision box, wheel positions and wheel radius come from the model;
+    ///   otherwise a box-car placeholder is built from `spec`.
+    init(spec baseSpec: VehicleSpec, model: VehicleModelAsset? = nil) {
+        var spec = baseSpec
+        let usableModel = model
+        if let model = usableModel {
+            spec.bodySize = model.bodyExtents
+            if model.wheels.count == 4 {
+                spec.wheelRadius = model.wheelRadius
+            }
+        }
+
+        // Wheel centres (chassis space). Front = +Z, left = +X.
+        let wheelCenters: [SIMD3<Float>]
+        let wheelMeshes: [SCNNode]?
+        if let model = usableModel, model.wheels.count == 4 {
+            wheelCenters = model.wheels.map { $0.center }
+            wheelMeshes = model.wheels.map { $0.mesh.clone() }
+        } else {
+            let x = spec.wheelTrackHalfWidth
+            let y = spec.wheelConnectionHeight - spec.suspensionRestLength
+            let z = spec.axleOffset
+            wheelCenters = [SIMD3<Float>(x, y, z), SIMD3<Float>(-x, y, z),
+                            SIMD3<Float>(x, y, -z), SIMD3<Float>(-x, y, -z)]
+            wheelMeshes = nil
+        }
+
+        let chassis = SCNNode()
+        chassis.name = "Vehicle.\(spec.displayName)"
+        if let model = usableModel {
+            chassis.addChildNode(model.body.clone())
+        } else {
+            VehicleController.buildPlaceholderBody(on: chassis, spec: spec)
+        }
+        let wheels = VehicleController.buildWheels(on: chassis, spec: spec, centers: wheelCenters, meshes: wheelMeshes)
+        let body = VehicleController.makeChassisBody(spec: spec)
+        chassis.physicsBody = body
+
+        self.spec = spec
+        self.node = chassis
+        self.physicsVehicle = SCNPhysicsVehicle(chassisBody: body, wheels: wheels)
+
+        // Doors sit 0.4 m outside each side, slightly ahead of centre.
+        // Facing +Z, the left (driver's) side is +X.
+        let doorX = spec.bodySize.x / 2 + 0.4
+        self.doorLocalPositions = [SIMD3<Float>(doorX, 0, 0.3), SIMD3<Float>(-doorX, 0, 0.3)]
+
+        // Lowest wheel bottom below the chassis origin, plus a small drop.
+        let lowestCenter = wheelCenters.map { $0.y }.min() ?? -0.35
+        self.spawnHeight = -(lowestCenter - spec.wheelRadius) + 0.3
+    }
+
+    // MARK: - Drivable
+
+    var worldPosition: SIMD3<Float> {
+        node.presentation.simdWorldPosition
+    }
+
+    var forwardDirection: SIMD3<Float> {
+        var forward = node.presentation.simdConvertVector(VehicleController.localForward, to: nil)
+        forward.y = 0
+        let length = simd_length(forward)
+        return length > 0.001 ? forward / length : SIMD3<Float>(0, 0, 1)
+    }
+
+    func doorWorldPositions() -> [SIMD3<Float>] {
+        let presentation = node.presentation
+        return doorLocalPositions.map { presentation.simdConvertPosition($0, to: nil) }
+    }
+
+    func exitPosition() -> SIMD3<Float> {
+        var position = doorWorldPositions()[0]          // driver's door
+        position.y = max(position.y + 0.3, 1.0)         // capsule centre above the ground
+        return position
+    }
+
+    // MARK: - Update (render thread, before physics)
+
+    func update(deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        guard dt > 0, let body = node.physicsBody else { return }
+
+        let presentation = node.presentation
+        let forward = presentation.simdConvertVector(VehicleController.localForward, to: nil)
+        let velocity = body.velocity
+        let forwardSpeed = simd_dot(SIMD3<Float>(velocity.x, velocity.y, velocity.z), forward)   // m/s
+        speedKmh = forwardSpeed * 3.6
+
+        let control = isOccupied ? input : VehicleInput.neutral
+        updateSteering(control: control, forwardSpeed: forwardSpeed, body: body, dt: dt)
+        updateDrive(control: control, forwardSpeed: forwardSpeed, dt: dt)
+        updateHandbrake(control: control, forwardSpeed: forwardSpeed, body: body)
+        recoverIfFlipped(presentation: presentation, forwardSpeed: forwardSpeed, body: body, dt: dt)
+    }
+
+    // MARK: - Steering
+
+    private func updateSteering(control: VehicleInput, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
+        let speedFraction = min(abs(forwardSpeed * 3.6) / max(spec.topSpeedKmh, 1), 1)
+        let limit = spec.maxSteeringAngle * (1 - (1 - spec.highSpeedSteeringScale) * speedFraction)
+        let target = clamp(control.steering, -1 ... 1) * limit
+        steeringAngle += (target - steeringAngle) * smoothingFactor(spec.steeringLerpRate, dt)
+
+        for index in VehicleController.frontWheels {
+            physicsVehicle.setSteeringAngle(CGFloat(steeringAngle * steerSign), forWheelAt: index)
+        }
+
+        // Calibration: steering right while rolling forward must yaw the car
+        // clockwise seen from above (negative rotation about +Y).
+        guard !steerCalibrated, !control.handbrake,
+              abs(steeringAngle) > 0.15, abs(forwardSpeed) > 3 else { return }
+        let angular = body.angularVelocity
+        let yawRate = angular.y * angular.w
+        guard abs(yawRate) > 0.15 else { return }
+        let expected = -signum(steeringAngle) * signum(forwardSpeed)
+        if signum(yawRate) == expected {
+            steerCalibrated = true
+        } else {
+            steerMismatchTime += dt
+            if steerMismatchTime > 0.2 {
+                steerSign = -steerSign
+                steerCalibrated = true
+            }
+        }
+    }
+
+    // MARK: - Engine & brakes
+
+    private func updateDrive(control: VehicleInput, forwardSpeed: Float, dt: Float) {
+        let speed = forwardSpeed * 3.6
+        var engine: Float = 0       // positive pushes toward the car's visual front (+Z)
+        var braking: Float = 0
+
+        if !isOccupied {
+            braking = spec.parkedBrakingForce
+        } else if !driveCalibrated {
+            // Until the sign is known, gas = forward and brake = reverse, no speed logic.
+            if control.throttle > 0 {
+                engine = spec.maxEngineForce * control.throttle
+            } else if control.brake > 0 {
+                engine = -spec.maxReverseForce * control.brake
+            }
+            calibrateDrive(commandedEngine: engine, forwardSpeed: forwardSpeed, dt: dt)
+        } else {
+            if control.throttle > 0 {
+                if speed < -2 {
+                    braking = spec.maxBrakingForce * control.throttle            // rolling backwards: stop first
+                } else if speed < spec.topSpeedKmh {
+                    engine = spec.maxEngineForce * control.throttle
+                }
+            }
+            if control.brake > 0 {
+                if speed > 2 {
+                    braking = max(braking, spec.maxBrakingForce * control.brake)
+                } else if speed > -spec.reverseTopSpeedKmh {
+                    engine = -spec.maxReverseForce * control.brake               // reverse
+                }
+            }
+            if control.throttle == 0 && control.brake == 0 {
+                braking = spec.coastBrakingForce
+            }
+        }
+
+        for index in VehicleController.rearWheels {
+            physicsVehicle.applyEngineForce(CGFloat(engine * driveSign), forWheelAt: index)
+        }
+        for index in 0..<physicsVehicle.wheels.count {
+            physicsVehicle.applyBrakingForce(CGFloat(braking), forWheelAt: index)
+        }
+    }
+
+    private func calibrateDrive(commandedEngine: Float, forwardSpeed: Float, dt: Float) {
+        guard commandedEngine != 0, abs(forwardSpeed) > 0.8 else { return }
+        if signum(forwardSpeed) == signum(commandedEngine) {
+            driveCalibrated = true
+        } else {
+            driveMismatchTime += dt
+            if driveMismatchTime > 0.2 {
+                driveSign = -driveSign
+                driveCalibrated = true
+            }
+        }
+    }
+
+    // MARK: - Handbrake drift
+
+    private func updateHandbrake(control: VehicleInput, forwardSpeed: Float, body: SCNPhysicsBody) {
+        let wantsDrift = isOccupied && control.handbrake
+        if wantsDrift != isDrifting {
+            isDrifting = wantsDrift
+            let slip = CGFloat(wantsDrift ? spec.driftFrictionSlip : spec.gripFrictionSlip)
+            for index in VehicleController.rearWheels {
+                physicsVehicle.wheels[index].frictionSlip = slip
+            }
+        }
+        guard wantsDrift else { return }
+
+        for index in VehicleController.rearWheels {
+            physicsVehicle.applyBrakingForce(CGFloat(spec.handbrakeForce), forWheelAt: index)
+        }
+
+        // Yaw assist: rotate toward the steering direction, scaled by speed.
+        let speedFactor = min(abs(forwardSpeed) / 15, 1)
+        let torque = -control.steering * signum(forwardSpeed) * spec.driftYawTorque * speedFactor
+        if abs(torque) > 1 {
+            body.applyTorque(SCNVector4(x: 0, y: signum(torque), z: 0, w: abs(torque)), asImpulse: false)
+        }
+    }
+
+    // MARK: - Flip recovery
+
+    private func recoverIfFlipped(presentation: SCNNode, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
+        let up = presentation.simdConvertVector(SIMD3<Float>(0, 1, 0), to: nil)
+        if up.y < 0.3 && abs(forwardSpeed) < 2 {
+            flippedTime += dt
+        } else {
+            flippedTime = 0
+        }
+        guard flippedTime > 2.5 else { return }
+        flippedTime = 0
+
+        let facing = forwardDirection
+        let yaw = atan2(facing.x, facing.z)
+        node.simdWorldPosition = presentation.simdWorldPosition + SIMD3<Float>(0, 1.5, 0)
+        node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        body.velocity = SCNVector3Zero
+        body.angularVelocity = SCNVector4Zero
+        body.resetTransform()
+    }
+
+    // MARK: - Construction
+
+    private static func makeChassisBody(spec: VehicleSpec) -> SCNPhysicsBody {
+        let size = spec.bodySize
+        let shape = SCNPhysicsShape(geometry: SCNBox(width: CGFloat(size.x), height: CGFloat(size.y),
+                                                     length: CGFloat(size.z), chamferRadius: 0),
+                                    options: nil)
+        let body = SCNPhysicsBody(type: .dynamic, shape: shape)
+        body.mass = spec.mass
+        body.friction = 0.4
+        body.restitution = 0.05
+        body.rollingFriction = 0
+        body.damping = 0.05
+        body.angularDamping = 0.35
+        body.allowsResting = false
+        body.centerOfMassOffset = SCNVector3(x: spec.centerOfMassOffset.x,
+                                             y: spec.centerOfMassOffset.y,
+                                             z: spec.centerOfMassOffset.z)
+        body.categoryBitMask = PhysicsCategory.vehicle
+        body.collisionBitMask = PhysicsCategory.all
+        return body
+    }
+
+    /// Box-car visuals: lower body, cabin, headlights (+Z front) and taillights.
+    private static func buildPlaceholderBody(on chassis: SCNNode, spec: VehicleSpec) {
+        let size = spec.bodySize
+        let paint = UIColor(red: CGFloat(spec.paintColor.x), green: CGFloat(spec.paintColor.y),
+                            blue: CGFloat(spec.paintColor.z), alpha: 1)
+
+        let lower = SCNNode(geometry: SCNBox(width: CGFloat(size.x), height: CGFloat(size.y),
+                                             length: CGFloat(size.z), chamferRadius: 0.12))
+        lower.geometry?.firstMaterial = WorldBuilder.pbrMaterial(paint, roughness: 0.35, metalness: 0.4)
+        lower.castsShadow = true
+        chassis.addChildNode(lower)
+
+        let cabin = SCNNode(geometry: SCNBox(width: CGFloat(size.x * 0.84), height: CGFloat(size.y * 0.85),
+                                             length: CGFloat(size.z * 0.5), chamferRadius: 0.15))
+        cabin.geometry?.firstMaterial = WorldBuilder.pbrMaterial(UIColor(white: 0.12, alpha: 1),
+                                                                 roughness: 0.1, metalness: 0.7)
+        cabin.simdPosition = SIMD3<Float>(0, size.y * 0.85, -size.z * 0.08)
+        chassis.addChildNode(cabin)
+
+        let headlight = WorldBuilder.pbrMaterial(.white, roughness: 0.2)
+        headlight.emission.contents = UIColor(white: 1.0, alpha: 1)
+        let taillight = WorldBuilder.pbrMaterial(.red, roughness: 0.2)
+        taillight.emission.contents = UIColor(red: 0.9, green: 0.05, blue: 0.05, alpha: 1)
+
+        for side: Float in [-1, 1] {
+            let front = SCNNode(geometry: SCNBox(width: 0.38, height: 0.14, length: 0.06, chamferRadius: 0.03))
+            front.geometry?.firstMaterial = headlight
+            front.simdPosition = SIMD3<Float>(side * size.x * 0.32, 0.06, size.z / 2 + 0.01)
+            chassis.addChildNode(front)
+
+            let back = SCNNode(geometry: SCNBox(width: 0.34, height: 0.12, length: 0.06, chamferRadius: 0.03))
+            back.geometry?.firstMaterial = taillight
+            back.simdPosition = SIMD3<Float>(side * size.x * 0.34, 0.08, -size.z / 2 - 0.01)
+            chassis.addChildNode(back)
+        }
+    }
+
+    /// Wheel order: 0 front-left, 1 front-right, 2 rear-left, 3 rear-right
+    /// (left = +X because the car faces +Z). `meshes` are the model's wheel
+    /// meshes (centred on their origin); nil builds placeholder tyres.
+    private static func buildWheels(on chassis: SCNNode, spec: VehicleSpec, centers: [SIMD3<Float>],
+                                    meshes: [SCNNode]?) -> [SCNPhysicsVehicleWheel] {
+        let tireMaterial = WorldBuilder.pbrMaterial(UIColor(white: 0.06, alpha: 1), roughness: 0.9)
+        let hubMaterial = WorldBuilder.pbrMaterial(UIColor(white: 0.75, alpha: 1), roughness: 0.3, metalness: 0.9)
+        // Expected static suspension compression, so wheels sit where the model drew them.
+        let sag = min(spec.suspensionRestLength * 0.5, 9.81 / (4 * max(spec.suspensionStiffness, 1)))
+
+        return (0..<centers.count).map { index -> SCNPhysicsVehicleWheel in
+            let center = centers[index]
+            // The physics vehicle drives this node's transform; geometry lives in children.
+            let wheelNode = SCNNode()
+            wheelNode.simdPosition = center
+
+            if let meshes, index < meshes.count {
+                wheelNode.addChildNode(meshes[index])
+            } else {
+                let tire = SCNNode(geometry: SCNCylinder(radius: CGFloat(spec.wheelRadius), height: CGFloat(spec.wheelWidth)))
+                tire.geometry?.firstMaterial = tireMaterial
+                tire.simdEulerAngles = SIMD3<Float>(0, 0, Float.pi / 2)     // cylinder axis Y → X
+                wheelNode.addChildNode(tire)
+
+                // A bar across the hub so wheel rotation is visible.
+                let hub = SCNNode(geometry: SCNBox(width: CGFloat(spec.wheelWidth + 0.02),
+                                                   height: CGFloat(spec.wheelRadius * 1.3),
+                                                   length: 0.08, chamferRadius: 0.02))
+                hub.geometry?.firstMaterial = hubMaterial
+                wheelNode.addChildNode(hub)
+            }
+
+            chassis.addChildNode(wheelNode)
+
+            // Suspension hangs down from the connection point by the rest length.
+            let connection = center + SIMD3<Float>(0, spec.suspensionRestLength - (meshes == nil ? 0 : sag), 0)
+            let wheel = SCNPhysicsVehicleWheel(node: wheelNode)
+            wheel.connectionPosition = SCNVector3(x: connection.x, y: connection.y, z: connection.z)
+            wheel.axle = SCNVector3(x: -1, y: 0, z: 0)
+            wheel.steeringAxis = SCNVector3(x: 0, y: -1, z: 0)
+            wheel.radius = CGFloat(spec.wheelRadius)
+            wheel.suspensionRestLength = CGFloat(spec.suspensionRestLength)
+            wheel.suspensionStiffness = CGFloat(spec.suspensionStiffness)
+            wheel.suspensionCompression = CGFloat(spec.suspensionCompression)
+            wheel.suspensionDamping = CGFloat(spec.suspensionDamping)
+            wheel.maximumSuspensionTravel = CGFloat(spec.maximumSuspensionTravelCm)
+            wheel.maximumSuspensionForce = CGFloat(spec.maximumSuspensionForce)
+            wheel.frictionSlip = CGFloat(spec.gripFrictionSlip)
+            return wheel
+        }
+    }
+}

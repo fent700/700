@@ -1,0 +1,41 @@
+{
+ "damaged_plaster_diff_1k.ktx": {
+  "source": "damaged_plaster_diff_1k.jpg",
+  "role": "albedo",
+  "average": [
+   0.5843,
+   0.5216,
+   0.4588
+  ],
+  "format": "etc2_rgb8_srgb",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "damaged_plaster_nor_gl_1k.ktx": {
+  "source": "damaged_plaster_nor_gl_1k.jpg",
+  "role": "normal",
+  "average": [
+   0.502,
+   0.502,
+   1.0
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ },
+ "damaged_plaster_rough_1k.ktx": {
+  "source": "damaged_plaster_rough_1k.jpg",
+  "role": "roughness",
+  "average": [
+   0.9765,
+   0.9765,
+   0.9765
+  ],
+  "format": "etc2_rgb8",
+  "width": 1024,
+  "height": 1024,
+  "levels": 11
+ }
+}
