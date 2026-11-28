@@ -243,7 +243,7 @@ func grade(_ image: CGImage?, table: [UInt8]) -> CGImage? {
     let destination = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: width,
                                                                height: height, mipmapped: false)
     destination.usage = .renderTarget
-    destination.storageMode = .managed
+    destination.storageMode = .shared   // Apple-silicon runner: CPU-readable without a sync blit
     guard let sourceTexture = device.makeTexture(descriptor: source),
           let destinationTexture = device.makeTexture(descriptor: destination),
           let queue = device.makeCommandQueue(),
@@ -253,13 +253,10 @@ func grade(_ image: CGImage?, table: [UInt8]) -> CGImage? {
         sourceTexture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
                               withBytes: raw.baseAddress!, bytesPerRow: width * 4)
     }
-    guard pass.encode(commandBuffer: commandBuffer, source: sourceTexture, destination: destinationTexture),
-          let blit = commandBuffer.makeBlitCommandEncoder() else {
+    guard pass.encode(commandBuffer: commandBuffer, source: sourceTexture, destination: destinationTexture) else {
         print("ERROR: DisplayGradePass encoded nothing")
         return nil
     }
-    blit.synchronize(resource: destinationTexture)
-    blit.endEncoding()
     commandBuffer.commit()
     commandBuffer.waitUntilCompleted()
     if let error = commandBuffer.error { print("ERROR: grade pass failed: \(error)") }
