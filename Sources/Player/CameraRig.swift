@@ -79,8 +79,10 @@ final class CameraRig {
         camera.zFar = 900
         if RenderSettings.current.hdrAndBloom {
             // HDR so emissive neon / street lamps / the sun's road streak bloom
-            // (subtle: only properly bright things cross the threshold), then the
-            // ACES-inspired filmic grade (ColorGrading) for contrast and roll-off.
+            // (subtle: only properly bright things cross the threshold). The
+            // ACES-inspired filmic grade runs after this, in the MetalFX
+            // backend's final pass (DisplayGradePass), not SceneKit's
+            // colorGrading LUT, which crushes shadows (see ColorGrading).
             camera.wantsHDR = true
             camera.wantsExposureAdaptation = false
             camera.exposureOffset = -0.15
@@ -89,12 +91,6 @@ final class CameraRig {
             camera.bloomBlurRadius = 12
             camera.vignettingPower = 0.7
             camera.vignettingIntensity = 0.28
-            camera.saturation = 1.04
-            camera.contrast = 0
-            if let lut = ColorGrading.filmic() {
-                camera.colorGrading.contents = lut
-                camera.colorGrading.intensity = 1
-            }
         }
         cameraNode.camera = camera
         cameraNode.name = "PlayerCamera"

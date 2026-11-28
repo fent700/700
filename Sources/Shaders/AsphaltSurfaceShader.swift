@@ -12,9 +12,10 @@ import simd
 /// - world-space two-octave value noise → damp patches and puddles
 /// - wet areas darken the albedo and lower roughness; puddles go glossy
 ///   (roughness 0.18) with a flattened normal so they reflect the sky
-/// - micro-normal grain: an analytic-gradient value-noise bump at ~11 cm
-///   scale tilts the normal near the camera (not in puddles), plus matching
-///   roughness grain; both fade out by 70 m so they never shimmer
+/// - micro-normal grain: an analytic-gradient value-noise bump at ~4 cm
+///   scale tilts the normal slightly near the camera (not in puddles), plus
+///   matching roughness grain; both fade with screen footprint and by 70 m so
+///   they never shimmer
 /// - Schlick-weighted roughness drop at grazing angles → the long glossy sheen
 ///   you see down a street toward the low sun
 /// - roughness rises with distance (45 → 120 m) so reflections fall back to
@@ -83,8 +84,10 @@ enum AsphaltSurfaceShader {
 
     // Micro grain close to the camera: value noise with its analytic gradient,
     // used for both a roughness grain and a small normal tilt.
-    float gdaDetail = 1.0 - smoothstep(25.0, 70.0, gdaDist);
-    float2 gdaQ = gdaWorld.xz * 9.0;
+    // ~4 cm aggregate; faded by screen footprint (fwidth) so it only shows
+    // where a pixel resolves it: no shimmer or moiré at range.
+    float2 gdaQ = gdaWorld.xz * 23.0;
+    float gdaDetail = (1.0 - smoothstep(25.0, 70.0, gdaDist)) * (1.0 - smoothstep(0.35, 0.9, length(fwidth(gdaQ))));
     float2 gdaQi = floor(gdaQ);
     float2 gdaQf = fract(gdaQ);
     float2 gdaQu = gdaQf * gdaQf * (3.0 - 2.0 * gdaQf);
@@ -114,7 +117,7 @@ enum AsphaltSurfaceShader {
     // up close (outside puddles) the micro grain tilts the normal a little.
     float gdaFlatten = saturate(gdaPuddle * 0.9 + (1.0 - gdaDetail) * 0.6);
     float3 gdaNormal = normalize(mix(_surface.normal, gdaUp, gdaFlatten));
-    float gdaMicro = 0.18 * gdaDetail * (1.0 - saturate(gdaPuddle * 1.5));
+    float gdaMicro = 0.06 * gdaDetail * (1.0 - saturate(gdaPuddle * 1.5));
     gdaNormal = normalize(gdaNormal - (gdaAxisX * gdaSlope.x + gdaAxisZ * gdaSlope.y) * gdaMicro);
     _surface.normal = gdaNormal;
 

@@ -101,9 +101,11 @@ fragment half4 gda_skyFragment(GDASkyVertexOut in [[stage_in]],
 
     // Atmospheric scattering around the sun.
     float cosTheta = dot(dir, toSun);
-    float g = 0.76;
+    // g 0.82, scaled 0.4: a tight aureole rather than a 20° blown-out disc
+    // once bloom is on (checked in the CI smoke render toward the sun).
+    float g = 0.82;
     float mieDenominator = pow(max(1.0 + g * g - 2.0 * g * cosTheta, 0.0001), 1.5);
-    float mie = (1.0 - g * g) / (4.0 * M_PI_F * mieDenominator);
+    float mie = 0.4 * (1.0 - g * g) / (4.0 * M_PI_F * mieDenominator);
     float rayleigh = 0.75 * (1.0 + cosTheta * cosTheta);
     color += sky.sunColor.rgb * (mie * sky.params.w + 0.06 * rayleigh * horizonWeight) * sunVisible;
 

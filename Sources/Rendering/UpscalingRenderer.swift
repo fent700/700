@@ -14,7 +14,9 @@ import UIKit
 ///    `renderScale` × native (≈ 2098×965 for 80 % on iPhone 17), with 2× MSAA
 ///    resolved into the scaler's input (the spatial scaler wants anti-aliased input)
 /// 2. `MTLFXSpatialScaler` upscales it to the drawable size (2622×1206)
-/// 3. the result is blitted into the drawable and presented
+/// 3. the result is drawn into the drawable through `DisplayGradePass` (the
+///    filmic display grade, ColorGrading) and presented; a plain blit if the
+///    grade pass couldn't be built
 ///
 /// SceneKit runs its scene update, physics and `SCNSceneRendererDelegate`
 /// callbacks inside `render(atTime:...)`, so the game loop works unchanged.
@@ -41,6 +43,7 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
     private let msaaSamples: Int
 
     private var scaler: MTLFXSpatialScaler?
+    private var gradePass: DisplayGradePass?
     private var msaaTexture: MTLTexture?
     private var colorTexture: MTLTexture?
     private var depthTexture: MTLTexture?
@@ -93,6 +96,10 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
 
         // Refuse up front if a scaler can't be created at all.
         guard makeScaler(input: (64, 64), output: (128, 128)) != nil else { return nil }
+        if let library = device.makeDefaultLibrary() {
+            gradePass = DisplayGradePass(device: device, library: library, outputFormat: MetalFXRenderBackend.colorFormat,
+                                         table: ColorGrading.filmic())
+        }
         view.delegate = self
     }
 
@@ -137,21 +144,27 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
         scaler.inputContentHeight = inputSize.height
         scaler.encode(commandBuffer: commandBuffer)
 
-        // 3. Into the drawable (fetched as late as possible).
+        // 3. Into the drawable (fetched as late as possible), graded on the way.
         guard let drawable = view.currentDrawable,
               drawable.texture.width == outputTexture.width,
-              drawable.texture.height == outputTexture.height,
-              let blit = commandBuffer.makeBlitCommandEncoder() else {
+              drawable.texture.height == outputTexture.height else {
             commandBuffer.commit()
             return
         }
-        blit.copy(from: outputTexture, sourceSlice: 0, sourceLevel: 0,
-                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                  sourceSize: MTLSize(width: outputTexture.width, height: outputTexture.height, depth: 1),
-                  to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        let probing = scheduleProbe(from: colorTexture, with: blit)
-        blit.endEncoding()
+        let graded = gradePass?.encode(commandBuffer: commandBuffer, source: outputTexture,
+                                       destination: drawable.texture) ?? false
+        var probing = false
+        if !graded || probeDue, let blit = commandBuffer.makeBlitCommandEncoder() {
+            if !graded {
+                blit.copy(from: outputTexture, sourceSlice: 0, sourceLevel: 0,
+                          sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                          sourceSize: MTLSize(width: outputTexture.width, height: outputTexture.height, depth: 1),
+                          to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
+                          destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            }
+            probing = scheduleProbe(from: colorTexture, with: blit)
+            blit.endEncoding()
+        }
 
         if probing {
             let probe = self.probe
@@ -263,11 +276,15 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
 
     // MARK: - Health checks
 
+    /// True on the few early frames that read back pixels for the health check.
+    private var probeDue: Bool {
+        frameIndex >= 15 && frameIndex <= 150 && frameIndex % 15 == 0
+    }
+
     /// Copies five pixels of the scene image into the probe buffer on a few
     /// early frames. Returns true if a copy was encoded.
     private func scheduleProbe(from texture: MTLTexture, with blit: MTLBlitCommandEncoder) -> Bool {
-        guard frameIndex >= 15, frameIndex <= 150, frameIndex % 15 == 0,
-              let buffer = probe.buffer(device: device) else { return false }
+        guard probeDue, let buffer = probe.buffer(device: device) else { return false }
         let points = [(0.5, 0.5), (0.25, 0.3), (0.75, 0.3), (0.3, 0.75), (0.7, 0.75)]
         for (index, point) in points.enumerated() {
             let x = min(Int(Double(texture.width) * point.0), texture.width - 1)

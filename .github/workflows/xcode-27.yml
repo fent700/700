@@ -93,14 +93,16 @@ jobs:
           OUT="$RUNNER_TEMP/smoke"
           mkdir -p "$OUT"
           xcrun -sdk macosx metal -c Sources/Shaders/SkyDome.metal -o "$OUT/sky.air"
-          xcrun -sdk macosx metallib "$OUT/sky.air" -o "$OUT/sky.metallib"
+          xcrun -sdk macosx metal -c Sources/Shaders/DisplayGrade.metal -o "$OUT/grade.air"
+          xcrun -sdk macosx metallib "$OUT/sky.air" "$OUT/grade.air" -o "$OUT/shaders.metallib"
           xcrun -sdk macosx swiftc -O -o "$OUT/shader-smoke" \
             Sources/Shaders/AsphaltSurfaceShader.swift \
             Sources/Shaders/VehicleShaders.swift \
             Sources/Rendering/ColorGrading.swift \
+            Sources/Rendering/DisplayGradePass.swift \
             Sources/Rendering/TimeOfDay.swift \
             tools/shader-smoke/main.swift
-          "$OUT/shader-smoke" "$OUT" "$OUT/sky.metallib" 2>&1 | tee "$OUT/smoke.log"
+          "$OUT/shader-smoke" "$OUT" "$OUT/shaders.metallib" 2>&1 | tee "$OUT/smoke.log"
           if grep -Eiq "failed compiling|compilation failed|MTLLibraryErrorDomain|SceneKit.*error|^ERROR" "$OUT/smoke.log"; then
             echo "::error::Shader smoke render reported errors (see log above)."
             exit 1

@@ -2,14 +2,15 @@
 //
 // SceneKit compiles shader modifiers at runtime, so a clean Xcode build doesn't
 // prove they work. This tool builds a small test scene with the game's real
-// shader sources (wet asphalt, car glass), PBR car paint / chrome, the
-// procedural sky program and the colour-grading LUTs, renders it offscreen with
-// SceneKit on the runner's Metal device and writes PNGs. SceneKit reports
+// shader sources (wet asphalt, car glass), PBR car paint / chrome and the
+// procedural sky program, renders it offscreen with SceneKit on the runner's
+// Metal device, then runs the frames through the game's final display-grade
+// pass (DisplayGradePass + ColorGrading) and writes PNGs. SceneKit reports
 // shader compile failures on stderr, which the workflow greps for.
 //
-// Usage: shader-smoke <output dir> <sky.metallib>
+// Usage: shader-smoke <output dir> <shaders.metallib (SkyDome + DisplayGrade)>
 // Compiled together with: AsphaltSurfaceShader.swift, VehicleShaders.swift,
-// ColorGrading.swift, TimeOfDay.swift.
+// ColorGrading.swift, DisplayGradePass.swift, TimeOfDay.swift.
 
 import AppKit
 import Foundation
@@ -19,7 +20,7 @@ import simd
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 3 else {
-    print("usage: shader-smoke <output dir> <sky.metallib>")
+    print("usage: shader-smoke <output dir> <shaders.metallib>")
     exit(2)
 }
 let outputDirectory = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -76,7 +77,16 @@ func pbr(_ color: NSColor, roughness: Float, metalness: Float) -> SCNMaterial {
 let timeOfDay = TimeOfDay(startHour: 18.4, dayLengthMinutes: 48, cycles: false)
 let toSun = timeOfDay.state().toSun
 
-func makeScene(lut: CGImage?, lookTowardSun: Bool) -> (SCNScene, SCNNode) {
+let library: MTLLibrary? = {
+    do {
+        return try device.makeLibrary(URL: metallibURL)
+    } catch {
+        print("ERROR: couldn't load \(metallibURL.path): \(error)")
+        return nil
+    }
+}()
+
+func makeScene(lookTowardSun: Bool) -> (SCNScene, SCNNode) {
     let scene = SCNScene()
     if let environment = environmentImage(width: 512, height: 256, toSun: toSun) {
         scene.lightingEnvironment.contents = environment
@@ -134,7 +144,7 @@ func makeScene(lut: CGImage?, lookTowardSun: Bool) -> (SCNScene, SCNNode) {
     scene.rootNode.addChildNode(glassNode)
 
     // Procedural sky dome (the game's SCNProgram).
-    if let library = try? device.makeLibrary(URL: metallibURL) {
+    if let library {
         let program = SCNProgram()
         program.library = library
         program.vertexFunctionName = "gda_skyVertex"
@@ -155,8 +165,6 @@ func makeScene(lut: CGImage?, lookTowardSun: Bool) -> (SCNScene, SCNNode) {
         dome.renderingOrder = -1000
         dome.simdScale = SIMD3<Float>(repeating: 400)
         scene.rootNode.addChildNode(dome)
-    } else {
-        print("WARNING: couldn't load \(metallibURL.path); sky dome not rendered")
     }
 
     let camera = SCNCamera()
@@ -168,10 +176,6 @@ func makeScene(lut: CGImage?, lookTowardSun: Bool) -> (SCNScene, SCNNode) {
     camera.bloomBlurRadius = 12
     camera.zFar = 900
     camera.fieldOfView = 62
-    if let lut {
-        camera.colorGrading.contents = lut
-        camera.colorGrading.intensity = 1
-    }
     let cameraNode = SCNNode()
     cameraNode.camera = camera
     let eye = SIMD3<Float>(0, 1.6, 9)
@@ -188,8 +192,8 @@ func makeScene(lut: CGImage?, lookTowardSun: Bool) -> (SCNScene, SCNNode) {
 let renderer = SCNRenderer(device: device, options: nil)
 let size = CGSize(width: 960, height: 540)
 
-func render(lut: CGImage?, lookTowardSun: Bool) -> CGImage? {
-    let (scene, cameraNode) = makeScene(lut: lut, lookTowardSun: lookTowardSun)
+func render(lookTowardSun: Bool) -> CGImage? {
+    let (scene, cameraNode) = makeScene(lookTowardSun: lookTowardSun)
     renderer.scene = scene
     renderer.pointOfView = cameraNode
     // A few frames so the environment is prefiltered and shaders are compiled.
@@ -223,20 +227,59 @@ func rgba(_ image: CGImage) -> [UInt8] {
     return pixels
 }
 
-let plain = render(lut: nil, lookTowardSun: false)
-let identity = render(lut: ColorGrading.identity(), lookTowardSun: false)
-let graded = render(lut: ColorGrading.filmic(), lookTowardSun: false)
-let streak = render(lut: ColorGrading.filmic(), lookTowardSun: true)
-write(plain, "smoke-no-lut.png")
-write(graded, "smoke-filmic.png")
-write(streak, "smoke-wet-road-toward-sun.png")
+// MARK: - Display grade (the MetalFX backend's final pass)
 
-// The identity LUT must leave the image (almost) unchanged: proves the strip
-// layout and colour handling. Alternative layouts are rendered too, with the
-// error split by brightness, so a failure says *why* (axis flip, colour space,
-// HDR clipping) rather than just "different".
-func compare(_ label: String, _ reference: CGImage, _ candidate: CGImage?) -> Double {
-    guard let candidate else {
+func grade(_ image: CGImage?, table: [UInt8]) -> CGImage? {
+    guard let image, let library,
+          let pass = DisplayGradePass(device: device, library: library, outputFormat: .rgba8Unorm_srgb, table: table)
+    else {
+        print("ERROR: couldn't build DisplayGradePass")
+        return nil
+    }
+    let width = image.width, height = image.height
+    let source = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: width,
+                                                          height: height, mipmapped: false)
+    source.usage = .shaderRead
+    let destination = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: width,
+                                                               height: height, mipmapped: false)
+    destination.usage = .renderTarget
+    destination.storageMode = .managed
+    guard let sourceTexture = device.makeTexture(descriptor: source),
+          let destinationTexture = device.makeTexture(descriptor: destination),
+          let queue = device.makeCommandQueue(),
+          let commandBuffer = queue.makeCommandBuffer() else { return nil }
+    let input = rgba(image)
+    input.withUnsafeBytes { raw in
+        sourceTexture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                              withBytes: raw.baseAddress!, bytesPerRow: width * 4)
+    }
+    guard pass.encode(commandBuffer: commandBuffer, source: sourceTexture, destination: destinationTexture),
+          let blit = commandBuffer.makeBlitCommandEncoder() else {
+        print("ERROR: DisplayGradePass encoded nothing")
+        return nil
+    }
+    blit.synchronize(resource: destinationTexture)
+    blit.endEncoding()
+    commandBuffer.commit()
+    commandBuffer.waitUntilCompleted()
+    if let error = commandBuffer.error { print("ERROR: grade pass failed: \(error)") }
+
+    var output = [UInt8](repeating: 0, count: width * height * 4)
+    output.withUnsafeMutableBytes { raw in
+        destinationTexture.getBytes(raw.baseAddress!, bytesPerRow: width * 4,
+                                    from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+    }
+    guard let provider = CGDataProvider(data: Data(output) as CFData),
+          let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                   space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+}
+
+/// Mean absolute difference, plus the signed difference split by brightness,
+/// so a failure says where (crushed shadows, clipped highlights, a tint).
+func compare(_ label: String, _ reference: CGImage?, _ candidate: CGImage?) -> Double {
+    guard let reference, let candidate else {
         print("ERROR: no image for \(label)")
         return .infinity
     }
@@ -254,24 +297,26 @@ func compare(_ label: String, _ reference: CGImage, _ candidate: CGImage?) -> Do
         binCount[bin] += 1
     }
     let mean = total / Double(a.count / 4 * 3)
-    var line = String(format: "%-22@ mean abs %.2f | signed RGB by brightness:", label as NSString, mean)
+    var line = String(format: "%@: mean abs %.2f | signed RGB by brightness:", label as NSString, mean)
     for k in 0..<8 where binCount[k] > 200 {
         let m = binSum[k] / Double(binCount[k])
-        line += String(format: " [%d] %+.0f/%+.0f/%+.0f", k * 32, m.x, m.y, m.z)
+        line += String(format: " [%d] %+.1f/%+.1f/%+.1f", k * 32, m.x, m.y, m.z)
     }
     print(line)
     return mean
 }
 
-if let plain {
-    let identityMean = compare("identity (shipping)", plain, identity)
-    _ = compare("identity green-flip", plain,
-                render(lut: ColorGrading.makeLUT(flipGreen: true, transform: { $0 }), lookTowardSun: false))
-    _ = compare("identity linear-tag", plain,
-                render(lut: ColorGrading.makeLUT(colorSpace: CGColorSpace.linearSRGB, transform: { $0 }), lookTowardSun: false))
-    _ = compare("identity generic-tag", plain,
-                render(lut: ColorGrading.makeLUT(colorSpace: CGColorSpace.genericRGBLinear, transform: { $0 }), lookTowardSun: false))
-    print(String(format: "identity LUT mean abs difference: %.2f / 255", identityMean))
-    if identityMean > 6 { print("ERROR: identity LUT changes the image; check the LUT strip layout") }
-}
+let plain = render(lookTowardSun: false)
+let towardSun = render(lookTowardSun: true)
+let filmic = ColorGrading.filmic()
+let graded = grade(plain, table: filmic)
+write(plain, "smoke-no-grade.png")
+write(graded, "smoke-filmic.png")
+write(grade(towardSun, table: filmic), "smoke-wet-road-toward-sun.png")
+
+// The identity table through the grade pass must reproduce the frame: proves the
+// LUT layout, texel-centre sampling and the sRGB decode/encode round trip.
+let identityMean = compare("identity grade vs ungraded", plain, grade(plain, table: ColorGrading.identity()))
+_ = compare("filmic grade vs ungraded", plain, graded)
+if identityMean > 1.5 { print("ERROR: identity grade changes the image (mean \(identityMean) / 255)") }
 print("smoke render done")
