@@ -8,8 +8,12 @@ import SceneKit
 ///
 /// What it does per pixel:
 /// - world-space two-octave value noise → damp patches and puddles
-/// - wet areas darken the albedo and lower roughness; puddles go mirror-like
-///   (roughness ≈ 0.06) with a flattened normal so they reflect the sky
+/// - wet areas darken the albedo and lower roughness; puddles go glossy
+///   (roughness 0.18) with a flattened normal so they reflect the sky
+/// - roughness never drops below `0.14`: with GGX the sun / moon highlight's
+///   peak grows as 1/α², so a near-mirror puddle turned the moon into a tiny,
+///   blinding white-blue orb on the road. At 0.14 it's a soft sheen instead,
+///   and the IBL reflection of the sky stays crisp enough to read as wet
 /// - fine roughness grain near the camera, faded out by 70 m so it never shimmers
 /// - Schlick-weighted roughness drop at grazing angles → the long glossy sheen
 ///   you see down a street toward the low sun
@@ -65,13 +69,13 @@ enum AsphaltSurfaceShader {
     float gdaRough = _surface.roughness;
     gdaRough *= mix(1.0, 0.8 + 0.4 * gdaGrain, gdaDetail);
     gdaRough = mix(gdaRough, gdaRough * 0.5, gdaDamp);
-    gdaRough = mix(gdaRough, 0.06, gdaPuddle);
+    gdaRough = mix(gdaRough, 0.18, gdaPuddle);
 
     // Grazing-angle sheen (Schlick weight on N·V).
     float gdaNdotV = saturate(dot(normalize(_surface.normal), normalize(_surface.view)));
     float gdaFresnel = pow(1.0 - gdaNdotV, 5.0);
     gdaRough = mix(gdaRough, gdaRough * 0.35, gdaFresnel * (0.35 + 0.65 * gdaWetness) * gdaRange);
-    _surface.roughness = clamp(gdaRough, 0.04, 1.0);
+    _surface.roughness = clamp(gdaRough, 0.14, 1.0);
 
     // Puddles are flat; distant normal-map detail is flattened to stop shimmer.
     float gdaFlatten = saturate(gdaPuddle * 0.9 + (1.0 - gdaDetail) * 0.6);
@@ -85,10 +89,11 @@ enum AsphaltSurfaceShader {
         material.shaderModifiers = modifiers
         material.setValue(NSNumber(value: wetness), forKey: wetnessKey)
         material.setValue(NSNumber(value: puddleScale), forKey: puddleScaleKey)
-        // A thin clear coat gives wet roads a second, sharper highlight up close.
-        // LODSystem strips it (and the normal map) at range.
-        material.clearCoat.contents = NSNumber(value: 0.25 * wetness)
-        material.clearCoatRoughness.contents = NSNumber(value: 0.08)
+        // A thin, fairly rough clear coat: a little extra wet sheen up close
+        // without a second pinpoint highlight. LODSystem strips it (and the
+        // normal map) at range.
+        material.clearCoat.contents = NSNumber(value: 0.1 * wetness)
+        material.clearCoatRoughness.contents = NSNumber(value: 0.32)
     }
 
     /// Copies the shader arguments from one material to another (used when

@@ -27,6 +27,11 @@ final class EnvironmentController {
     /// the environment, so keep it infrequent.
     private let environmentRefreshHours: Float = 0.25
 
+    /// Direction the key light (sun / moon) travels this frame; shadows fall this way.
+    private(set) var lightTravel = SIMD3<Float>(0, -1, 0)
+    /// 0 … 1 around sunset and dusk (≈ 18:30 – 21:00): lifts exposure and shadow fill.
+    private(set) var duskLift: Float = 0
+
     init(scene: SCNScene, settings: RenderSettings, timeOfDay: TimeOfDay) {
         self.scene = scene
         self.settings = settings
@@ -73,9 +78,10 @@ final class EnvironmentController {
     func updateView(camera: SCNNode) {
         skyDome?.follow(camera.simdWorldPosition)
         if let lens = camera.camera {
-            // Lift exposure at night instead of auto-exposure (which pumps on neon).
+            // Lift exposure at night instead of auto-exposure (which pumps on neon),
+            // plus a little extra through sunset / dusk so cars and roads stay readable.
             let night = 1 - timeOfDay.state().sunVisibility
-            lens.exposureOffset = CGFloat(-0.15 + 1.1 * night)
+            lens.exposureOffset = CGFloat(-0.15 + 1.05 * night + 0.22 * duskLift)
         }
     }
 
@@ -92,13 +98,21 @@ final class EnvironmentController {
 
     private func apply(_ state: TimeOfDay.State) {
         let palette = state.palette
+        let hour = state.hour
+        duskLift = TimeOfDay.smoothstep(18.3, 19.2, hour) * (1 - TimeOfDay.smoothstep(20.4, 21.2, hour))
         if let light = sun.light {
             light.color = ProceduralTextures.color(state.lightColor)
             light.intensity = CGFloat(state.lightIntensity)
-            light.shadowColor = UIColor(white: 0, alpha: CGFloat(0.35 + 0.3 * state.sunVisibility))
+            // Shadow opacity: softer at dusk so shaded cars / roads don't crush to black.
+            let opacity = 0.3 + 0.32 * state.sunVisibility * (1 - 0.35 * duskLift)
+            light.shadowColor = UIColor(white: 0, alpha: CGFloat(opacity))
         }
+        // Windows, neon and lamps come up as the sun goes down.
+        let darkness = 1 - TimeOfDay.smoothstep(-0.03, 0.14, state.toSun.y)
+        NightLights.shared.apply(darkness: darkness)
         sun.simdPosition = SIMD3<Float>(0, 60, 0)
         let travel = simd_normalize(state.lightTravel)
+        lightTravel = travel
         let up: SIMD3<Float> = abs(travel.y) > 0.98 ? SIMD3<Float>(0, 0, -1) : SIMD3<Float>(0, 1, 0)
         sun.simdLook(at: sun.simdPosition + travel, up: up, localFront: SIMD3<Float>(0, 0, -1))
 

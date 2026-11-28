@@ -443,6 +443,8 @@ extension TriangleSoup {
         case glossy(SIMD3<Float>)
         /// Kept as its own element with this material (emissive neon, lamps).
         case own(SCNMaterial)
+        /// A `PaletteAtlas` material: folded into matte / glossy with each vertex's colour read from the atlas.
+        case atlas(PaletteAtlas, glossy: Bool)
     }
 
     /// Vertex-clustering simplification: snaps every vertex to a grid of
@@ -527,7 +529,9 @@ extension TriangleSoup {
 
     /// Texture-free geometry for far range: one element for every `.matte`
     /// material, one for every `.glossy` material (each with per-vertex colour),
-    /// plus one element per `.own` material. No UVs, so no texture sampling.
+    /// plus one element per `.own` material. UVs are kept only so `.own` atlas
+    /// materials (neon) still show the right colour; the shared vertex-colour
+    /// materials sample nothing.
     func makeVertexColorGeometry(matte: SCNMaterial, glossy: SCNMaterial,
                                  shading: (SCNMaterial) -> FarShading) -> SCNGeometry? {
         guard triangleCount > 0 else { return nil }
@@ -536,6 +540,7 @@ extension TriangleSoup {
         var outPositions: [Float] = []
         var outNormals: [Float] = []
         var outColors: [Float] = []
+        var outUVs: [Float] = []
         var remap: [SIMD2<Int32>: UInt32] = [:]
         var elementIndices: [[UInt32]] = [[], []]           // 0 matte, 1 glossy
         var elementMaterials: [SCNMaterial] = [matte, glossy]
@@ -544,7 +549,8 @@ extension TriangleSoup {
         for t in 0..<triangleCount {
             let slot = triangleMaterial[t]
             let element: Int
-            let color: SIMD3<Float>
+            var color: SIMD3<Float>
+            var atlas: PaletteAtlas?
             switch classes[Int(slot)] {
             case .matte(let c):
                 element = 0
@@ -552,6 +558,10 @@ extension TriangleSoup {
             case .glossy(let c):
                 element = 1
                 color = c
+            case .atlas(let source, let glossy):
+                element = glossy ? 1 : 0
+                color = SIMD3<Float>(repeating: 1)
+                atlas = source
             case .own(let material):
                 if let existing = ownElement[slot] {
                     element = existing
@@ -570,11 +580,13 @@ extension TriangleSoup {
                     elementIndices[element].append(existing)
                     continue
                 }
-                let p = positions[vertex], n = normals[vertex]
+                let p = positions[vertex], n = normals[vertex], uv = uvs[vertex]
+                if let atlas { color = atlas.linearColor(at: uv) }
                 let newIndex = UInt32(outPositions.count / 3)
                 outPositions.append(contentsOf: [p.x, p.y, p.z])
                 outNormals.append(contentsOf: [n.x, n.y, n.z])
                 outColors.append(contentsOf: [color.x, color.y, color.z, 1])
+                outUVs.append(contentsOf: [uv.x, uv.y])
                 remap[key] = newIndex
                 elementIndices[element].append(newIndex)
             }
@@ -590,7 +602,8 @@ extension TriangleSoup {
         let sources = [
             TriangleSoup.makeSource(outPositions, semantic: .vertex, components: 3),
             TriangleSoup.makeSource(outNormals, semantic: .normal, components: 3),
-            TriangleSoup.makeSource(outColors, semantic: .color, components: 4)
+            TriangleSoup.makeSource(outColors, semantic: .color, components: 4),
+            TriangleSoup.makeSource(outUVs, semantic: .texcoord, components: 2)
         ]
         let geometry = SCNGeometry(sources: sources, elements: elements)
         geometry.materials = usedMaterials

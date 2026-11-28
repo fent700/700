@@ -139,6 +139,10 @@ protocol Drivable: AnyObject {
     var worldPosition: SIMD3<Float> { get }
     /// Horizontal unit vector the car is facing.
     var forwardDirection: SIMD3<Float> { get }
+    /// Chassis linear velocity (m/s, world space).
+    var velocity: SIMD3<Float> { get }
+    /// Push the chassis (impacts with pedestrians / props), N·s in world space.
+    func applyImpulse(_ impulse: SIMD3<Float>)
     func doorWorldPositions() -> [SIMD3<Float>]
     /// Where the driver should stand after getting out.
     func exitPosition() -> SIMD3<Float>

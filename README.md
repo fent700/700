@@ -68,8 +68,10 @@ What the loader does with them (all at runtime, so you can swap files freely):
   - Ocean Drive, boardwalk, beach and ocean on the east edge.
   - An industrial container yard on the west.
   - Palm boulevards to the north and south.
-  - Every street gets palms, shrubs, bougainvillea, street lamps, a dashed centre line and zebra crossings.
-- **Draw calls:** everything static is merged per 80 m chunk, so the city draws at roughly one draw call per material per chunk at full detail. The HUD shows that estimate as `CITY DC ~N`. Far chunks drop to two or three draw calls (see Rendering).
+  - Every street gets a planter strip along the curb (palms in tree pits, shrub beds between them, street lamps on the corners), a dashed centre line and zebra crossings.
+  - **Vegetation only grows where it's allowed (`VegetationZones`):** park lawns, planter beds, tree pits, the plaza's tree grates, the boulevard verges, and sand (palms only). Roads, zebras, the pedestrian walking lanes and the corner landings are exclusions. Any palm or shrub whose footprint isn't fully inside an allowed parcel is dropped; Debug builds print how many.
+  - Shrubs are layered foliage clusters (a crown plus 2–4 satellite mounds, blended normals, shaded dark-to-light from an atlas ramp in the palm-frond greens). Flowering ones get bougainvillea or hibiscus caps instead of being solid pink spheres.
+- **Draw calls:** everything static is merged per 80 m chunk, so the city draws at roughly one draw call per material per chunk at full detail. Colour variants share one material through small ramp atlases (`PaletteAtlas`): all shrubs, all neon plus lamp heads, all awnings and umbrellas, all road paint. Flat ground (asphalt, paint, sidewalks, lawns, sand) is a separate non-shadow-casting layer per chunk, so it never enters the shadow passes. The HUD shows `CITY DC drawn / total`. That's the draw calls actually submitted this frame after culling and LOD, next to the full-detail total. Far chunks drop to two or three draw calls (see Rendering).
 
 Adding more:
 - **Cars:** add a `VehicleAssetSpec` (pick a handling preset: `.supercar`, `.sports`, `.offroad`). If a car faces the wrong way, set `yawOffsetDegrees`.
@@ -99,6 +101,8 @@ Every push to `main`, every PR, and manual runs (`workflow_dispatch`) build an *
 
 The IPA is not code-signed. It has to be re-signed before it will install, for example with AltStore, Sideloadly or your own certificate.
 
+`xcode-27.yml` is a compile check with Xcode 27 and the iOS 27 SDK. It runs on every push to any branch, every PR and manual runs, and builds Release for a generic iOS device, unsigned. The job summary lists Swift / Metal errors and warnings, and the full log is attached as `xcode-27-build-log`. The job fails with a clear message if the runner image has no Xcode 27.
+
 ## Controls
 
 | Where | On foot | In a car |
@@ -108,7 +112,9 @@ The IPA is not code-signed. It has to be re-signed before it will install, for e
 | Buttons, bottom right | **Sprint** (hold), **Jump** | **Gas**, **Brake** (reverses when stopped), **Handbrake** (drift) |
 | Yellow context button | **Enter** (within 3 m of a car door) | **Exit** (below 25 km/h) |
 
-The debug readout in the top-left corner shows FPS, the game clock, memory, city draw calls, LOD levels and the render path, and the speedometer appears at the top while driving.
+The debug readout in the top-left corner sits in a dark translucent pill and shows FPS, the game clock, memory, city draw calls (drawn / total), LOD levels and culled count, the render path and the thermal tier. Tap it to collapse it to just FPS and the clock; the choice is remembered. The speedometer appears at the top while driving.
+
+**Camera:** a sphere is swept from the target to the camera every frame, against buildings, walls, palm trunks, lamp posts and camera-only volumes round shrubs and palm crowns. When something is in the way the camera moves in at once, then eases back out when the view clears. While driving it recentres behind the direction of travel 0.8 s after you stop orbiting. It uses a critically damped spring, quicker at speed, so it settles behind the rear bumper after a turn without overshoot. In reverse it stays behind the car.
 
 ## Rendering
 
@@ -121,7 +127,8 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - Simplified meshes are built by vertex clustering when the assets load. Static chunks measure distance to their nearest edge, and cars and palms measure to their centre. The HUD shows how many entities are at each level as `LOD H/M/F`.
 - **Texture filtering:** roads and sidewalks use trilinear mipmaps with 16× anisotropic filtering, and other surfaces use 8×. Distant asphalt fades to its average instead of shimmering.
 - **Wet asphalt (`AsphaltSurfaceShader`):** SceneKit has no RealityKit `CustomMaterial`. Its equivalent is a Metal surface shader modifier that runs inside SceneKit's physically based lighting, so shadows, reflections and fog still apply to the road.
-  - World-space noise makes damp patches and puddles. Wet areas darken and get glossier; puddles go nearly mirror-smooth and reflect the sky.
+  - World-space noise makes damp patches and puddles. Wet areas darken and get glossier; puddles go glossy (roughness 0.18) and reflect the sky.
+  - Roughness never drops below 0.14 and the clear coat is rough (0.32). With GGX, a highlight's peak grows as 1/α². Near-mirror puddles therefore turned the moon (and low sun) into a blinding pinpoint orb on the road; now it's a soft sheen. There are no streetlight light sources (lamp heads are emissive only), so the moon and sun are the only specular lobes on the road.
   - Fine roughness grain appears only near the camera.
   - At grazing angles roughness drops, so you get the long sheen down a street toward the sun.
   - All of it fades out before 125 m, so the far LOD swaps in without a pop.
@@ -147,18 +154,26 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
 
 - **Traffic:** 10 cars by default (8 when the phone is hot), driving on the right along the road grid (`RoadNetwork`).
   - Junctions are smooth curves; cars pick a random way on, preferring straight ahead, and slow for turns.
-  - Braking: every frame each car checks the AI cars, parked or player cars and the player on foot in its lane ahead. One physics raycast per frame, rotating through the pool, catches anything else solid. When two cars wait for each other at a junction, the lower-numbered one goes.
+  - Junctions are reserved. A car takes the junction ahead only if no car already holding it has a path that crosses its own. Which paths cross is worked out once from the real turn curves. Otherwise it stops at the stop line, just short of the zebra.
+  - Cars yield to anyone on either zebra they're about to cross, and to pedestrians anywhere on the road ahead.
+  - Braking follows v = √(2·a·d) toward every obstacle and stop line (comfortably 4.2 m/s², up to 9 m/s² when something appears suddenly), so cars come to a clean stop instead of braking late.
+  - Every frame each car also checks the AI cars, parked or player cars and the player on foot in its lane ahead. One physics raycast per frame, rotating through the pool, catches anything else solid (cars, the player, pedestrians). When two cars wait for each other, the lower-numbered one goes.
+  - Lanes stay on the asphalt: every lane and turn curve keeps a 2.0 × 4.9 m car clear of the curbs. Debug builds check this at launch (`auditLanes`), and a car that ever ends up on a block respawns.
   - A car more than 160 m from you disappears and comes back 90–150 m away, out of the camera's view where possible. A car stuck behind something for 6 s does the same once you aren't looking at it.
-  - Traffic cars use the loaded car models, capped at mid LOD detail, with kinematic physics bodies so your car really hits them.
+  - Traffic cars use the loaded car models, capped at mid LOD detail, with kinematic physics bodies so your car really hits them. When something hits one at more than 2 m/s closing speed, it switches to a dynamic body (yaw only, so it never flips). It's shunted, spins and slides to a stop instead of acting like a wall, then respawns elsewhere once it has settled out of view.
   - The four drivable cars now park at the curb (x = ±16.1) so they don't block the lanes.
 - **Pedestrians:** 18 by default (10 when hot, 6 when critical), walking loops around the block sidewalks, pausing now and then and waiting if you stand in their way.
+  - Each has a kinematic capsule collider (`PhysicsCategory.pedestrian`). It's solid to you on foot, and traffic rays see it.
+  - They cross at zebras now and then, waiting at the curb until no car is on, approaching (within 4 s), or turning across that crossing.
+  - A car on a collision course makes them sidestep or dive out of the way, stop, then walk back to the sidewalk.
+  - A hit below 2.5 m/s nudges them aside. Faster, they're knocked down: thrown along the car's path, tumbling, then they lie there, get up and walk back. The car feels a small impulse.
   - The per-frame update makes no heap allocations: fixed-size value-type state in contiguous storage, mutated in place.
-  - Hidden beyond 75 m; legs only animate within 45 m and when SceneKit says they're inside the camera frustum.
+  - Hidden beyond 75 m and outside the view frustum (counted in the HUD's `C`); legs only animate within 45 m and in view.
   - Low-poly vertex-coloured people (about 120 triangles, one shared material, three draw calls each), 8 outfits.
 
 ## Minimap
 
-Top right, GTA-style: a rounded square that rotates with the camera (heading-up), showing the road grid, blocks, beach and ocean, a white player arrow, white dots for traffic, blue squares for the other drivable cars, and an N marker on the rim. It zooms out as you drive faster (85 m radius standing, up to about 170 m). It reads a lock-protected feed the game loop fills every frame and redraws itself at 30 Hz with a SwiftUI `Canvas`, so it never makes SwiftUI rebuild the HUD.
+Top right, GTA-style: a rounded square that rotates with the camera (heading-up), showing the road grid, blocks, beach and ocean, a white player arrow that turns smoothly with your direction of travel, amber car-shaped blips for AI traffic (pointing the way they drive, fading toward the rim), blue squares for the other drivable cars, and an N marker on the rim. It zooms out as you drive faster (85 m radius standing, up to about 170 m). It reads a lock-protected feed the game loop fills every frame and redraws itself at 30 Hz with a SwiftUI `Canvas`, so it never makes SwiftUI rebuild the HUD.
 
 ## iPhone 17 thermal and memory budget
 
@@ -167,8 +182,10 @@ Top right, GTA-style: a rounded square that rotates with the camera (heading-up)
 | Tier | When | Shadows | Traffic | Pedestrians | Render scale | LOD distances |
 |---|---|---|---|---|---|---|
 | full | nominal / fair | 80 m | 10 | 18 | 80 % | 50 / 130 m |
-| reduced | `.serious`, Low Power Mode, > 2.6 GB, memory warning, or sustained < 28 FPS | 45 m | 8 | 10 | 72 % | 40 / 104 m |
-| minimal | `.critical`, > 2.9 GB, or still dropping frames | 25 m, half the shadow samples | 8 | 6 | 67 % | 33 / 85 m |
+| reduced | `.serious`, Low Power Mode, > 1.0 GB, memory warning, or sustained < 28 FPS | 45 m | 8 | 10 | 72 % | 40 / 104 m |
+| minimal | `.critical`, > 1.15 GB, or still dropping frames | 25 m, half the shadow samples | 8 | 6 | 67 % | 33 / 85 m |
+
+The memory limits are set for a 1.2 GB footprint budget.
 
 Stepping down is immediate; stepping back up waits for 20 s of good conditions so it doesn't bounce. The HUD shows the thermal state, the tier and the live car and pedestrian counts.
 
@@ -176,7 +193,11 @@ Memory measures:
 
 - **Compressed textures.** Every PBR map ships as an ETC2 `.ktx` with a pre-built mip chain next to its JPG (made by `tools/compress_textures.py`) and loads straight into private GPU memory with `MTKTextureLoader`. That's about 24 MB for all 34 maps instead of about 190 MB as decoded RGBA8, with no CPU-side copies. The JPGs stay as a fallback.
 - **Pooling:** traffic and pedestrians are allocated once.
-- **Distance culling:** city chunks entirely beyond the fog (440 m) are hidden, on top of SceneKit's own frustum culling. The HUD's LOD line shows the culled count as `C`.
+- **Culling (`LODSystem`, `ViewFrustum`):**
+  - City chunks entirely beyond the fog end (360 m) are hidden. They'd be pure fog colour anyway. The old limit was 440 m, more than the 400 m world, which is why it always showed `C0`.
+  - Chunks, cars and hero palms outside the camera's view frustum are hidden too. The frustum comes from SceneKit's own projection for the current viewport.
+  - Off-screen chunks are kept if their shadow could still fall into view. Each box is also tested swept 60 m along the sun / moon direction.
+  - The HUD's `C` counts culled chunks, entities and pedestrians.
 - **No work in the background:** rendering pauses when the app isn't active.
 
 Also: Game Mode is enabled (`GCSupportsGameMode` and the games app category in Info.plist), so iOS gives the game priority while it's in front.

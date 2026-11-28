@@ -18,11 +18,24 @@ final class LODGeometrySet {
     let far: SCNGeometry?
     let hideWhenFar: Bool
 
+    /// Draw calls (geometry elements) at each level, for the HUD's live count.
+    let elementCounts: (high: Int, mid: Int, far: Int)
+
     init(high: SCNGeometry, mid: SCNGeometry?, far: SCNGeometry?, hideWhenFar: Bool) {
         self.high = high
         self.mid = mid
         self.far = far
         self.hideWhenFar = hideWhenFar
+        let midCount = (mid ?? high).elements.count
+        elementCounts = (high.elements.count, midCount, hideWhenFar ? 0 : (far?.elements.count ?? midCount))
+    }
+
+    func drawCalls(at level: Level) -> Int {
+        switch level {
+        case .high: return elementCounts.high
+        case .mid: return elementCounts.mid
+        case .far: return elementCounts.far
+        }
     }
 
     /// Geometry to draw at `level` (falls back to the next more detailed one).
@@ -78,6 +91,7 @@ final class LODMaterials: @unchecked Sendable {
             copy.normal.intensity = material.normal.intensity * 0.5
             copy.shaderModifiers = material.shaderModifiers
             AsphaltSurfaceShader.copyArguments(from: material, to: copy)
+            NightLights.shared.registerCopy(copy, of: material)
             midCache[key] = copy
             retained.append(material)
             return copy
@@ -99,6 +113,7 @@ final class LODMaterials: @unchecked Sendable {
             copy.shaderModifiers = nil
             copy.roughness.contents = NSNumber(value: LODMaterials.scalar(material.roughness, default: 0.7))
             copy.metalness.contents = NSNumber(value: LODMaterials.scalar(material.metalness, default: 0))
+            NightLights.shared.registerCopy(copy, of: material)
             liteCache[key] = copy
             retained.append(material)
             return copy
@@ -112,7 +127,12 @@ final class LODMaterials: @unchecked Sendable {
 
         let shading: TriangleSoup.FarShading
         let emission = material.emission.contents as? UIColor
-        if let emission, LODMaterials.luminance(LODMaterials.linear(emission)) > 0.05,
+        if PaletteAtlas.isGlowing(material) {
+            shading = .own(lite(for: material))           // neon / lamps keep their glow (UVs are kept)
+        } else if let atlas = PaletteAtlas.atlas(for: material) {
+            let rough = LODMaterials.scalar(material.roughness, default: 0.7)
+            shading = .atlas(atlas, glossy: rough < 0.35)  // per-vertex colour sampled from the atlas
+        } else if let emission, LODMaterials.luminance(LODMaterials.linear(emission)) > 0.05,
            material.emission.intensity > 0.5 {
             shading = .own(lite(for: material))
         } else {
@@ -273,27 +293,90 @@ final class LODLibrary: @unchecked Sendable {
     }
 }
 
-/// Load-time LOD for one batched city chunk (world-space bounds; chunks don't move).
+/// Load-time LOD for one city chunk (world-space bounds; chunks don't move).
+/// `root` is hidden when the chunk is culled; each binding switches level.
 struct ChunkLOD {
-    let node: SCNNode
-    let set: LODGeometrySet
+    let root: SCNNode
+    let bindings: [(node: SCNNode, set: LODGeometrySet)]
     let bounds: AxisBounds
+}
+
+// MARK: - View frustum
+
+/// The camera's four side planes in world space, for CPU culling. Built from
+/// SceneKit's own projection for the current viewport, so it matches what is
+/// drawn whichever way the field of view is measured. Near / far are left to
+/// the distance cull. Planes face inward: dot(n, p) + d ≥ 0 inside.
+struct ViewFrustum {
+    private var left = SIMD4<Float>(repeating: 0)
+    private var right = SIMD4<Float>(repeating: 0)
+    private var bottom = SIMD4<Float>(repeating: 0)
+    private var top = SIMD4<Float>(repeating: 0)
+    let position: SIMD3<Float>
+
+    init?(camera node: SCNNode, viewport: CGSize) {
+        guard let camera = node.camera else { return nil }
+        let size = viewport.width > 1 && viewport.height > 1 ? viewport : CGSize(width: 2098, height: 965)
+        let projection = simd_float4x4(camera.projectionTransform(withViewportSize: size))
+        let view = simd_inverse(node.simdWorldTransform)
+        let m = projection * view
+        // Rows of the combined matrix (simd matrices are column-major).
+        let r0 = SIMD4<Float>(m.columns.0.x, m.columns.1.x, m.columns.2.x, m.columns.3.x)
+        let r1 = SIMD4<Float>(m.columns.0.y, m.columns.1.y, m.columns.2.y, m.columns.3.y)
+        let r3 = SIMD4<Float>(m.columns.0.w, m.columns.1.w, m.columns.2.w, m.columns.3.w)
+        func normalized(_ p: SIMD4<Float>) -> SIMD4<Float> {
+            let length = simd_length(SIMD3<Float>(p.x, p.y, p.z))
+            return length > 1e-6 ? p / length : p
+        }
+        left = normalized(r3 + r0)
+        right = normalized(r3 - r0)
+        bottom = normalized(r3 + r1)
+        top = normalized(r3 - r1)
+        position = node.simdWorldPosition
+    }
+
+    /// The box (grown by `margin`) is at least partly inside all four side planes.
+    func intersects(min lower: SIMD3<Float>, max upper: SIMD3<Float>, margin: Float = 0) -> Bool {
+        let lo = lower - margin, hi = upper + margin
+        func outside(_ plane: SIMD4<Float>) -> Bool {
+            // The box corner furthest along the plane normal.
+            let p = SIMD3<Float>(plane.x >= 0 ? hi.x : lo.x, plane.y >= 0 ? hi.y : lo.y, plane.z >= 0 ? hi.z : lo.z)
+            return simd_dot(SIMD3<Float>(plane.x, plane.y, plane.z), p) + plane.w < 0
+        }
+        return !(outside(left) || outside(right) || outside(bottom) || outside(top))
+    }
+
+    func intersects(center: SIMD3<Float>, radius: Float) -> Bool {
+        func outside(_ plane: SIMD4<Float>) -> Bool {
+            simd_dot(SIMD3<Float>(plane.x, plane.y, plane.z), center) + plane.w < -radius
+        }
+        return !(outside(left) || outside(right) || outside(bottom) || outside(top))
+    }
 }
 
 // MARK: - Runtime switching
 
-/// Checks the camera distance to every registered entity each frame and swaps
-/// its meshes between high / mid / far detail at `lodMidDistance` and
+/// Checks every registered entity each frame: culls what can't be seen, and
+/// swaps the rest between high / mid / far meshes at `lodMidDistance` and
 /// `lodFarDistance`, with `lodHysteresis` metres of dead band so nothing
 /// flickers at a threshold. Static entities measure to the nearest point of
 /// their bounds (a chunk you stand in is always high detail); moving ones
 /// measure to their node minus a radius.
+///
+/// Culling (HUD `C`):
+/// - distance: static chunks entirely beyond the fog end are hidden (pure fog colour)
+/// - frustum: chunks and dynamic entities outside the view are hidden, unless
+///   their shadow could still fall into view: the box is also tested swept
+///   along the sun / moon direction (`shadowReach`), so an off-screen tower
+///   still casts across the street you're looking at
 ///
 /// Runs on SceneKit's render thread (`GameLoop.didSimulatePhysics`).
 final class LODSystem {
     private final class Entity {
         let bindings: [(node: SCNNode, set: LODGeometrySet)]
         let bounds: AxisBounds?
+        /// Hidden as a whole when a static chunk is culled.
+        let root: SCNNode?
         weak var anchor: SCNNode?
         let radius: Float
         /// Most detailed level this entity may use (AI traffic is capped at `.mid`).
@@ -302,14 +385,25 @@ final class LODSystem {
         var applied = false
         var culled = false
 
-        init(bindings: [(node: SCNNode, set: LODGeometrySet)], bounds: AxisBounds?, anchor: SCNNode?, radius: Float,
-             minimumLevel: LODGeometrySet.Level) {
+        init(bindings: [(node: SCNNode, set: LODGeometrySet)], bounds: AxisBounds?, root: SCNNode?, anchor: SCNNode?,
+             radius: Float, minimumLevel: LODGeometrySet.Level) {
             self.bindings = bindings
             self.bounds = bounds
+            self.root = root
             self.anchor = anchor
             self.radius = radius
             self.minimumLevel = minimumLevel
         }
+    }
+
+    struct Counts {
+        var high = 0
+        var mid = 0
+        var far = 0
+        /// Static chunks and dynamic entities hidden by distance or frustum culling.
+        var culled = 0
+        /// Draw calls submitted for visible LOD entities this frame (main pass).
+        var drawCalls = 0
     }
 
     private let baseMidDistance: Float
@@ -319,10 +413,13 @@ final class LODSystem {
     private let hysteresis: Float
     /// Static chunks entirely beyond this are hidden (they'd be pure fog colour anyway).
     private let cullDistance: Float
+    /// How far a shadow can stretch toward the view from an off-screen caster.
+    private let shadowReach: Float
+    private var shadowDistance: Float
     private var entities: [Entity] = []
 
-    /// Entities currently at each level, and static chunks culled by distance (for the HUD).
-    private(set) var counts = (high: 0, mid: 0, far: 0, culled: 0)
+    /// Entities at each level, culled entities and visible draw calls (for the HUD).
+    private(set) var counts = Counts()
 
     init(settings: RenderSettings) {
         baseMidDistance = settings.lodMidDistance
@@ -330,7 +427,9 @@ final class LODSystem {
         midDistance = settings.lodMidDistance
         farDistance = settings.lodFarDistance
         hysteresis = settings.lodHysteresis
-        cullDistance = settings.fogEnd + 20
+        cullDistance = settings.cullDistance
+        shadowReach = settings.shadowCasterReach
+        shadowDistance = settings.maxShadowDistance
     }
 
     /// Pulls both switch distances in (scale < 1) when the device is hot or low on memory.
@@ -339,11 +438,16 @@ final class LODSystem {
         farDistance = baseFarDistance * scale
     }
 
+    /// The governor's shadow distance (casters beyond it plus `shadowReach` can't matter).
+    func setShadowDistance(_ distance: Float) {
+        shadowDistance = distance
+    }
+
     var entityCount: Int { entities.count }
 
     func registerStatic(_ chunk: ChunkLOD) {
-        entities.append(Entity(bindings: [(chunk.node, chunk.set)], bounds: chunk.bounds, anchor: nil, radius: 0,
-                               minimumLevel: .high))
+        entities.append(Entity(bindings: chunk.bindings, bounds: chunk.bounds, root: chunk.root, anchor: nil,
+                               radius: 0, minimumLevel: .high))
     }
 
     /// Registers every node under `root` whose geometry has a set in `library`.
@@ -357,54 +461,89 @@ final class LODSystem {
             }
         }
         guard !bindings.isEmpty else { return }
-        entities.append(Entity(bindings: bindings, bounds: nil, anchor: anchor ?? root, radius: radius,
+        entities.append(Entity(bindings: bindings, bounds: nil, root: nil, anchor: anchor ?? root, radius: radius,
                                minimumLevel: minimumLevel))
     }
 
-    func update(cameraPosition camera: SIMD3<Float>) {
-        var high = 0, mid = 0, far = 0, culled = 0
+    /// - Parameters:
+    ///   - frustum: the camera's view; nil disables frustum culling (distance only)
+    ///   - lightTravel: direction the sun / moon light travels (shadows fall that way)
+    func update(cameraPosition camera: SIMD3<Float>, frustum: ViewFrustum?, lightTravel: SIMD3<Float>) {
+        var result = Counts()
+        var sweep = SIMD3<Float>(lightTravel.x, 0, lightTravel.z)
+        let sweepLength = simd_length(sweep)
+        sweep = sweepLength > 1e-3 ? sweep / sweepLength : .zero
+        let casterRange = shadowDistance + shadowReach
+
         for entity in entities {
             let distance: Float
+            var visible = true
             if let bounds = entity.bounds {
                 let nearest = simd_clamp(camera, bounds.min, bounds.max)
                 distance = simd_distance(camera, nearest)
-                // Distance culling for static chunks (SceneKit already frustum-culls).
-                let isCulled = distance > cullDistance
-                if isCulled != entity.culled {
-                    entity.culled = isCulled
-                    entity.applied = false
-                    if isCulled {
-                        for binding in entity.bindings { binding.node.isHidden = true }
+                if distance > cullDistance {
+                    visible = false
+                } else if let frustum, !frustum.intersects(min: bounds.min, max: bounds.max, margin: 2) {
+                    // Off screen: keep it only if its shadow can reach into view.
+                    visible = false
+                    if distance < casterRange {
+                        let offset = sweep * shadowReach
+                        let swept = (simd_min(bounds.min, bounds.min + offset), simd_max(bounds.max, bounds.max + offset))
+                        visible = frustum.intersects(min: swept.0, max: swept.1, margin: 2)
                     }
                 }
-                if isCulled {
-                    culled += 1
-                    continue
-                }
             } else if let anchor = entity.anchor {
-                distance = max(simd_distance(camera, anchor.presentation.simdWorldPosition) - entity.radius, 0)
+                // Parked (hidden) pool entries cost nothing and aren't counted.
+                if anchor.isHidden { continue }
+                let position = anchor.presentation.simdWorldPosition
+                distance = max(simd_distance(camera, position) - entity.radius, 0)
+                if let frustum, distance > 12 {
+                    let reach = entity.radius + 1.5
+                    visible = frustum.intersects(center: position, radius: reach)
+                        || (distance < shadowDistance && frustum.intersects(center: position + sweep * 10, radius: reach + 10))
+                }
             } else {
                 continue
             }
 
+            if !visible {
+                result.culled += 1
+                if !entity.culled {
+                    entity.culled = true
+                    entity.applied = false
+                    if let root = entity.root {
+                        root.isHidden = true
+                    } else {
+                        for binding in entity.bindings { binding.node.isHidden = true }
+                    }
+                }
+                continue
+            }
+            if entity.culled {
+                entity.culled = false
+                entity.applied = false
+                entity.root?.isHidden = false
+            }
+
             let level = nextLevel(from: entity.level, distance: distance)
+            let drawn = level.rawValue < entity.minimumLevel.rawValue ? entity.minimumLevel : level
             if level != entity.level || !entity.applied {
                 entity.level = level
                 entity.applied = true
-                let drawn = level.rawValue < entity.minimumLevel.rawValue ? entity.minimumLevel : level
                 for binding in entity.bindings {
                     let geometry = binding.set.geometry(at: drawn)
                     binding.node.isHidden = geometry == nil
                     if let geometry { binding.node.geometry = geometry }
                 }
             }
+            for binding in entity.bindings { result.drawCalls += binding.set.drawCalls(at: drawn) }
             switch level {
-            case .high: high += 1
-            case .mid: mid += 1
-            case .far: far += 1
+            case .high: result.high += 1
+            case .mid: result.mid += 1
+            case .far: result.far += 1
             }
         }
-        counts = (high, mid, far, culled)
+        counts = result
     }
 
     private func nextLevel(from current: LODGeometrySet.Level, distance d: Float) -> LODGeometrySet.Level {

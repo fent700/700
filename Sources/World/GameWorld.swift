@@ -22,6 +22,15 @@ final class GameWorld {
     var sun: SCNNode { environment.sun }
     private let lodLibrary: LODLibrary?
 
+    // Minimap heading, smoothed so the arrow turns instead of snapping.
+    private var minimapHeadingAngle: Float = 0
+    private var minimapHeadingReady = false
+
+    /// Entities hidden by culling this frame (chunks, dynamic LOD entities, pedestrians), for the HUD.
+    var culledCount: Int { lod.counts.culled + (cityLife?.culledPedestrians ?? 0) }
+    /// Draw calls submitted for visible city chunks and LOD entities this frame.
+    var visibleDrawCalls: Int { lod.counts.drawCalls }
+
     // Last frame's view, used by the traffic update that runs before physics.
     private var lastFocus = SIMD3<Float>(0, 0, 9)
     private var lastCameraForward = SIMD3<Float>(0, 0, -1)
@@ -169,7 +178,9 @@ final class GameWorld {
                     minimap: MinimapFeed?) {
         environment.updateView(camera: camera)
         let cameraPosition = camera.simdWorldPosition
-        lod.update(cameraPosition: cameraPosition)
+        let viewport = renderer?.currentViewport.size ?? .zero
+        let frustum = ViewFrustum(camera: camera, viewport: viewport)
+        lod.update(cameraPosition: cameraPosition, frustum: frustum, lightTravel: environment.lightTravel)
 
         let front = camera.simdWorldFront
         let flat = SIMD3<Float>(front.x, 0, front.z)
@@ -179,22 +190,47 @@ final class GameWorld {
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
 
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
-                                    camera: camera, renderer: renderer)
+                                    vehicles: vehicles, frustum: frustum)
 
         if let minimap, let player {
-            minimap.begin(player: focus, heading: player.focusForward, cameraForward: lastCameraForward,
+            let heading = smoothedMinimapHeading(player: player)
+            minimap.begin(player: focus, heading: heading, cameraForward: lastCameraForward,
                           speedKmh: abs(player.vehicleSpeedKmh))
             cityLife?.writeBlips(to: minimap)
             let driven = player.drivenVehicle
             for vehicle in vehicles.vehicles where vehicle !== driven {
-                minimap.add(vehicle.worldPosition, kind: .parkedCar)
+                minimap.add(vehicle.worldPosition, heading: vehicle.forwardDirection, kind: .parkedCar)
             }
         }
+    }
+
+    /// The player arrow follows the direction of travel (the car's velocity when
+    /// rolling forward, the walking direction on foot), eased so it rotates smoothly.
+    private func smoothedMinimapHeading(player: PlayerController) -> SIMD3<Float> {
+        var direction = player.focusForward
+        let velocity = player.focusVelocity
+        let flat = SIMD3<Float>(velocity.x, 0, velocity.z)
+        let speed = simd_length(flat)
+        let moving: Float = player.controlMode == .driving ? 1.5 : 0.6
+        if speed > moving, simd_dot(flat / speed, direction) > -0.2 || player.controlMode == .onFoot {
+            direction = flat / speed
+        }
+        let target = atan2(direction.x, direction.z)
+        if !minimapHeadingReady {
+            minimapHeadingAngle = target
+            minimapHeadingReady = true
+        } else {
+            minimapHeadingAngle += shortestAngle(from: minimapHeadingAngle, to: target)
+                * smoothingFactor(9, max(lastDeltaTime, 1.0 / 60))
+            minimapHeadingAngle = shortestAngle(from: 0, to: minimapHeadingAngle)
+        }
+        return SIMD3<Float>(sin(minimapHeadingAngle), 0, cos(minimapHeadingAngle))
     }
 
     /// Applies a thermal / memory budget from `PerformanceGovernor`.
     func apply(_ budget: PerformanceGovernor.Budget) {
         environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
+        lod.setShadowDistance(budget.shadowDistance)
         cityLife?.setBudget(CityLifeSystem.Budget(traffic: budget.traffic, pedestrians: budget.pedestrians))
         lod.setDistanceScale(budget.lodScale)
     }

@@ -28,7 +28,6 @@ struct HUDView: View {
 
             VStack {
                 HStack(alignment: .top) {
-                    DebugReadout(snapshot: snapshot, renderLabel: model.renderLabel)
                     Spacer()
                     if model.loading == nil {
                         MinimapView(feed: minimap)
@@ -38,6 +37,16 @@ struct HUDView: View {
             }
             .padding(12)
             .allowsHitTesting(false)
+
+            // Debug readout: its own layer so it can take a tap (collapse / expand).
+            VStack {
+                HStack {
+                    DebugReadout(snapshot: snapshot, renderLabel: model.renderLabel)
+                    Spacer()
+                }
+                Spacer()
+            }
+            .padding(12)
 
             if snapshot.mode == .driving {
                 VStack {
@@ -108,31 +117,74 @@ private struct ActionCluster: View {
     }
 }
 
+/// Top-left diagnostics in a dark translucent pill. Tap to collapse it to just
+/// FPS and the clock (or expand it again); the choice is remembered.
 private struct DebugReadout: View {
     let snapshot: HUDSnapshot
     let renderLabel: String
+    @AppStorage("gda.hud.debugExpanded") private var expanded = true
+
+    private var healthy: Bool { snapshot.fps >= GameConfig.targetFramesPerSecond - 2 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("FPS \(snapshot.fps)  \(snapshot.clock)")
-            Text("MEM \(snapshot.memoryMB) MB")
-            if snapshot.cityDrawCalls > 0 {
-                Text("CITY DC ~\(snapshot.cityDrawCalls) (full detail)")
-            }
-            if snapshot.lodHigh + snapshot.lodMid + snapshot.lodFar > 0 {
-                Text("LOD H\(snapshot.lodHigh) M\(snapshot.lodMid) F\(snapshot.lodFar) C\(snapshot.lodCulled)")
-            }
-            if !renderLabel.isEmpty {
-                Text(renderLabel)
-            }
-            if !snapshot.performance.isEmpty {
-                Text(snapshot.performance)
+        Group {
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    header
+                    Text("MEM \(snapshot.memoryMB) MB")
+                    if snapshot.cityDrawCalls > 0 {
+                        Text("CITY DC \(snapshot.visibleDrawCalls) drawn / ~\(snapshot.cityDrawCalls) total")
+                    }
+                    if snapshot.lodHigh + snapshot.lodMid + snapshot.lodFar > 0 {
+                        Text("LOD H\(snapshot.lodHigh) M\(snapshot.lodMid) F\(snapshot.lodFar) C\(snapshot.lodCulled)")
+                    }
+                    if !renderLabel.isEmpty {
+                        Text(renderLabel)
+                    }
+                    if !snapshot.performance.isEmpty {
+                        Text(snapshot.performance)
+                    }
+                }
+                .foregroundStyle(Color.white.opacity(0.88))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(pill(cornerRadius: 14))
+            } else {
+                header
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(pill(cornerRadius: 13))
             }
         }
-        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-        .foregroundStyle(snapshot.fps >= GameConfig.targetFramesPerSecond - 2 ? Color.green : Color.orange)
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.45)))
+        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(expanded ? "Hide debug readout" : "Show debug readout")
+    }
+
+    /// FPS (green when on target, orange when not) and the game clock.
+    private var header: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(healthy ? Color.green : Color.orange)
+                .frame(width: 6, height: 6)
+            Text("FPS \(snapshot.fps)")
+                .foregroundStyle(healthy ? Color.green : Color.orange)
+            Text(snapshot.clock)
+                .foregroundStyle(Color.white.opacity(0.88))
+        }
+    }
+
+    private func pill(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color.black.opacity(0.5))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.white.opacity(0.1), lineWidth: 1)
+            )
     }
 }
 

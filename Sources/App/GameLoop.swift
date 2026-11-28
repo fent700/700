@@ -86,10 +86,11 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    fps: frameRate.fps,
                                    memoryMB: memoryMB,
                                    cityDrawCalls: world?.cityDrawCalls ?? 0,
+                                   visibleDrawCalls: world?.visibleDrawCalls ?? 0,
                                    lodHigh: world?.lod.counts.high ?? 0,
                                    lodMid: world?.lod.counts.mid ?? 0,
                                    lodFar: world?.lod.counts.far ?? 0,
-                                   lodCulled: world?.lod.counts.culled ?? 0,
+                                   lodCulled: world?.culledCount ?? 0,
                                    clock: GameLoop.clockText(world?.environment.timeOfDay.hour),
                                    performance: performanceText())
 

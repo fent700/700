@@ -111,7 +111,8 @@ final class PlayerAvatar {
         body.angularVelocityFactor = SCNVector3(x: 0, y: 0, z: 0)   // never tip over
         body.allowsResting = false
         body.categoryBitMask = PhysicsCategory.player
-        body.collisionBitMask = PhysicsCategory.world | PhysicsCategory.vehicle
+        // Pedestrians are kinematic capsules: you bump into them instead of walking through.
+        body.collisionBitMask = PhysicsCategory.world | PhysicsCategory.vehicle | PhysicsCategory.pedestrian
         body.contactTestBitMask = 0
         return body
     }

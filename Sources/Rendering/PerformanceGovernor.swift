@@ -8,7 +8,8 @@ import UIKit
 /// Inputs, sampled about once a second on the render thread:
 /// - `ProcessInfo.thermalState` (plus its change notification for an immediate re-check)
 /// - Low Power Mode
-/// - memory footprint (soft limit 2.6 GB, hard 2.9 GB) and system memory warnings
+/// - memory footprint against the 1.2 GB budget (soft limit 1.0 GB, hard 1.15 GB)
+///   and system memory warnings
 /// - measured frame rate (sustained drops below 28 FPS)
 ///
 /// Output: one of three tiers. Stepping down is immediate; stepping back up
@@ -44,8 +45,9 @@ final class PerformanceGovernor: @unchecked Sendable {
         var lodScale: Float
     }
 
-    static let softMemoryLimitMB = 2600
-    static let hardMemoryLimitMB = 2900
+    /// The game's footprint budget is 1.2 GB: start shedding detail well before it.
+    static let softMemoryLimitMB = 1000
+    static let hardMemoryLimitMB = 1150
 
     private let settings: RenderSettings
     private let lock = NSLock()

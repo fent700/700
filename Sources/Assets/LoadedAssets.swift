@@ -54,9 +54,10 @@ final class VehicleModelAsset {
 
 /// The batched city.
 final class CityAsset {
-    /// One batched node per chunk (static geometry merged by material).
+    /// One node per chunk: merged shadow-casting geometry plus a flat ground layer.
     let chunks: [SCNNode]
-    /// Static compound colliders, one per chunk.
+    /// Static colliders: per chunk, structures (buildings, slabs), poles (palm
+    /// trunks, lamps) and camera-only blockers (shrubs, palm crowns).
     let colliders: [SCNNode]
     /// Unbatched showpieces (the detailed palm models), switched by LODSystem.
     let heroNodes: [SCNNode]
@@ -127,6 +128,12 @@ struct AxisBounds {
     mutating func include(_ point: SIMD3<Float>) {
         min = simd_min(min, point)
         max = simd_max(max, point)
+    }
+
+    mutating func formUnion(_ other: AxisBounds) {
+        guard !other.isEmpty else { return }
+        include(other.min)
+        include(other.max)
     }
 
     /// Bounds of all geometry under `root` (skipping `excluded` subtrees), in `space`'s coordinates.

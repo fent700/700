@@ -59,17 +59,69 @@ enum ProceduralTextures {
 
     // MARK: - Facades
 
-    /// Maps for a 2×2-bay facade tile (6 m wide × 6.4 m tall).
+    /// Maps for a 4×4-bay facade tile (12 m wide × 12.8 m tall, four floors).
     struct FacadeMaps {
         let albedo: UIImage?
         let emission: UIImage?
         let roughness: UIImage?
     }
 
-    /// Stucco wall with four framed windows; `litWindows` (0...3) glow warm.
-    static func facade(wall: UIColor, trim: UIColor, litWindows: Set<Int>, seed: UInt64) -> FacadeMaps {
+    /// What one lit room looks like through its window.
+    private struct Interior {
+        var light: SIMD3<Float>
+        /// Peak emission (kept under ~0.8 so windows read as rooms, not light panels).
+        var brightness: Float
+        var curtains: Bool
+        var blinds: Bool
+        var curtainTint: SIMD3<Float>
+    }
+
+    private static func randomInterior(using rng: inout SeededGenerator) -> Interior {
+        let tones: [(SIMD3<Float>, Float)] = [
+            (SIMD3<Float>(1.0, 0.7, 0.42), 0.4),      // warm incandescent
+            (SIMD3<Float>(0.98, 0.86, 0.68), 0.25),   // soft white
+            (SIMD3<Float>(0.78, 0.86, 0.95), 0.15),   // cool fluorescent
+            (SIMD3<Float>(0.5, 0.6, 0.98), 0.08),     // TV glow
+            (SIMD3<Float>(0.75, 0.45, 0.25), 0.12)    // dim lamp
+        ]
+        var pick = Float.random(in: 0 ..< 1, using: &rng)
+        var light = tones[0].0
+        for (tone, weight) in tones {
+            if pick < weight { light = tone; break }
+            pick -= weight
+        }
+        let curtainTints: [SIMD3<Float>] = [SIMD3<Float>(0.9, 0.85, 0.75), SIMD3<Float>(0.75, 0.35, 0.3),
+                                            SIMD3<Float>(0.35, 0.55, 0.6), SIMD3<Float>(0.85, 0.7, 0.4)]
+        return Interior(light: light,
+                        brightness: Float.random(in: 0.38 ... 0.78, using: &rng),
+                        curtains: Float.random(in: 0 ... 1, using: &rng) < 0.35,
+                        blinds: Float.random(in: 0 ... 1, using: &rng) < 0.22,
+                        curtainTint: curtainTints[Int.random(in: 0 ..< curtainTints.count, using: &rng)])
+    }
+
+    /// Emission inside a lit window at (u, v) ∈ [0, 1]² (v = 0 at the top):
+    /// a ceiling light that falls off toward the sill, darker room corners,
+    /// curtains at the sides, optional blinds.
+    private static func roomGlow(_ room: Interior, u: Float, v: Float, y: Int) -> SIMD3<Float> {
+        let ceiling = 1.0 - 0.55 * pow(v, 0.8)
+        let side = abs(u - 0.5) * 2
+        let vignette = 1.0 - 0.4 * side * side
+        var glow = room.light * (room.brightness * ceiling * vignette)
+        if room.curtains, side > 0.62 {
+            glow = room.curtainTint * room.light * (room.brightness * 0.32 * ceiling)
+        }
+        if room.blinds, y % 3 == 0 {
+            glow *= 0.45
+        }
+        return glow
+    }
+
+    /// Stucco wall with 16 framed windows (4 floors × 4 bays). About `litFraction`
+    /// of them are lit rooms, each with its own light colour, falloff and
+    /// curtains or blinds, instead of identical flat yellow panels.
+    static func facade(wall: UIColor, trim: UIColor, litFraction: Float, seed: UInt64) -> FacadeMaps {
         var rng = SeededGenerator(seed: seed)
-        let size = 256, bay = 128
+        let size = 256, bay = 64
         let wallColor = rgb(wall), trimColor = rgb(trim)
         var albedo = Canvas(width: size, height: size, fill: wallColor)
         var emission = Canvas(width: size, height: size)
@@ -81,31 +133,42 @@ enum ProceduralTextures {
                 albedo.set(x, y, wallColor + SIMD3<Float>(repeating: speck))
             }
         }
-        for by in 0..<2 {
-            for bx in 0..<2 {
+        let sky = SIMD3<Float>(0.55, 0.68, 0.82), deep = SIMD3<Float>(0.08, 0.14, 0.22)
+        for by in 0..<4 {
+            for bx in 0..<4 {
                 let ox = bx * bay, oy = by * bay
-                let lit = litWindows.contains(by * 2 + bx)
+                let lit = Float.random(in: 0 ... 1, using: &rng) < litFraction
+                let room = randomInterior(using: &rng)
+                let glassTint = Float.random(in: 0.9 ... 1.08, using: &rng)
                 // Frame, glass, sill (image y grows downward; v = -height in UVs keeps it upright).
-                albedo.fillRect(ox + 20, oy + 22, ox + 108, oy + 104) { _, _ in trimColor }
-                rough.fillRect(ox + 20, oy + 22, ox + 108, oy + 104) { _, _ in SIMD3<Float>(repeating: 0.5) }
-                albedo.fillRect(ox + 26, oy + 28, ox + 102, oy + 98) { _, y in
-                    let t = Float(y - oy - 28) / 70
-                    let sky = SIMD3<Float>(0.55, 0.68, 0.82), deep = SIMD3<Float>(0.08, 0.14, 0.22)
-                    return lit ? SIMD3<Float>(0.95, 0.78, 0.52) : simd_mix(sky, deep, SIMD3<Float>(repeating: t))
+                albedo.fillRect(ox + 10, oy + 11, ox + 54, oy + 52) { _, _ in trimColor }
+                rough.fillRect(ox + 10, oy + 11, ox + 54, oy + 52) { _, _ in SIMD3<Float>(repeating: 0.5) }
+                albedo.fillRect(ox + 13, oy + 14, ox + 51, oy + 49) { x, y in
+                    let v = Float(y - oy - 14) / 35
+                    let reflection = simd_mix(sky, deep, SIMD3<Float>(repeating: v)) * glassTint
+                    guard lit else { return reflection }
+                    // By day a lit room only tints the glass a little.
+                    let u = Float(x - ox - 13) / 38
+                    let interior = roomGlow(room, u: u, v: v, y: y) * 0.9
+                    return simd_mix(reflection, interior, SIMD3<Float>(repeating: 0.3))
                 }
-                rough.fillRect(ox + 26, oy + 28, ox + 102, oy + 98) { _, _ in SIMD3<Float>(repeating: 0.07) }
+                rough.fillRect(ox + 13, oy + 14, ox + 51, oy + 49) { _, _ in SIMD3<Float>(repeating: 0.07) }
                 if lit {
-                    emission.fillRect(ox + 26, oy + 28, ox + 102, oy + 98) { _, _ in SIMD3<Float>(1.0, 0.72, 0.42) }
+                    emission.fillRect(ox + 13, oy + 14, ox + 51, oy + 49) { x, y in
+                        roomGlow(room, u: Float(x - ox - 13) / 38, v: Float(y - oy - 14) / 35, y: y)
+                    }
                 }
-                albedo.fillRect(ox + 16, oy + 104, ox + 112, oy + 110) { _, _ in trimColor * 1.05 }
+                albedo.fillRect(ox + 8, oy + 52, ox + 56, oy + 55) { _, _ in trimColor * 1.05 }
                 // Mullion
-                albedo.fillRect(ox + 62, oy + 28, ox + 66, oy + 98) { _, _ in trimColor }
+                albedo.fillRect(ox + 31, oy + 14, ox + 33, oy + 49) { _, _ in trimColor }
+                emission.fillRect(ox + 31, oy + 14, ox + 33, oy + 49) { _, _ in SIMD3<Float>(repeating: 0) }
             }
         }
         return FacadeMaps(albedo: albedo.image(), emission: emission.image(), roughness: rough.image())
     }
 
-    /// Curtain-wall glass grid (2×2 bays) with a few lit panes.
+    /// Curtain-wall glass grid with a few lit office floors (ceiling falloff,
+    /// varied colour temperature, some panes dimmer than others).
     static func glassTower(tint: UIColor, seed: UInt64) -> FacadeMaps {
         var rng = SeededGenerator(seed: seed)
         let size = 256
@@ -121,20 +184,29 @@ enum ProceduralTextures {
                 albedo.set(x, y, glass * (1.15 - 0.35 * t))
             }
         }
+        for row in 0..<2 {
+            for col in 0..<4 where Float.random(in: 0...1, using: &rng) < 0.3 {
+                let warm = Float.random(in: 0 ... 1, using: &rng)
+                let light = simd_mix(SIMD3<Float>(0.8, 0.86, 0.95), SIMD3<Float>(0.95, 0.8, 0.58),
+                                     SIMD3<Float>(repeating: warm))
+                let level = Float.random(in: 0.35 ... 0.7, using: &rng)
+                let x0 = col * 64 + 6, y0 = row * 128 + 14
+                emission.fillRect(x0, y0, col * 64 + 62, row * 128 + 124) { x, y in
+                    let v = Float(y - y0) / 110
+                    let u = abs(Float(x - x0) / 56 - 0.5) * 2
+                    return light * (level * (1 - 0.5 * pow(v, 0.9)) * (1 - 0.3 * u * u))
+                }
+            }
+        }
         for k in stride(from: 0, to: size, by: 64) {
             albedo.fillRect(k, 0, k + 4, size) { _, _ in mullion }
             rough.fillRect(k, 0, k + 4, size) { _, _ in SIMD3<Float>(repeating: 0.4) }
+            emission.fillRect(k, 0, k + 4, size) { _, _ in SIMD3<Float>(repeating: 0) }
         }
         for k in stride(from: 0, to: size, by: 128) {
             albedo.fillRect(0, k, size, k + 10) { _, _ in mullion * 0.9 }
             rough.fillRect(0, k, size, k + 10) { _, _ in SIMD3<Float>(repeating: 0.45) }
-        }
-        for row in 0..<2 {
-            for col in 0..<4 where Float.random(in: 0...1, using: &rng) < 0.3 {
-                emission.fillRect(col * 64 + 6, row * 128 + 14, col * 64 + 62, row * 128 + 124) { _, _ in
-                    SIMD3<Float>(0.9, 0.82, 0.62)
-                }
-            }
+            emission.fillRect(0, k, size, k + 10) { _, _ in SIMD3<Float>(repeating: 0) }
         }
         return FacadeMaps(albedo: albedo.image(), emission: emission.image(), roughness: rough.image())
     }

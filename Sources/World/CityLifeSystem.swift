@@ -13,17 +13,26 @@ import simd
 ///
 /// Traffic
 /// - drives on the right along the `RoadNetwork` graph, with Bézier turns at junctions
-/// - brakes for other AI cars, parked / player cars and the player on foot (cheap
-///   analytic checks every frame) plus one physics raycast per frame, round-robin
-///   across the pool, which catches anything else with a vehicle/player body
-/// - respawns 90–150 m away once more than 160 m from the player
-/// - kinematic physics bodies, so the player's car hits them properly
+/// - junctions are reserved: a car only enters when no car holding the junction
+///   has a crossing path (`conflicts`, precomputed from the real curves); otherwise
+///   it brakes to the stop line, just short of the zebra
+/// - yields to pedestrians on either zebra it is about to cross
+/// - speed follows v = √(2·a·d) toward every obstacle and stop line, so cars come
+///   to a clean halt instead of an abrupt late stop
+/// - brakes for other AI cars, parked / player cars, pedestrians on the road and
+///   the player on foot, plus one physics raycast per frame (round-robin)
+/// - kinematic while driving; a hard hit from a moving car swaps in a dynamic body
+///   (`knock`) so it is shunted and spins away instead of acting like a wall, then
+///   respawns elsewhere once it has settled out of view
 ///
 /// Pedestrians
-/// - walk loops around block sidewalks, pause now and then, wait for the player
-/// - zero heap allocations per frame: fixed-size value-type state in contiguous
-///   storage, mutated in place; only scene-graph setters are called
-/// - hidden beyond 75 m; legs only animate within 45 m and inside the view frustum
+/// - kinematic capsule colliders: solid to the on-foot player, seen by traffic rays
+/// - walk loops around block sidewalks, cross at zebras (waiting for a gap first)
+/// - sidestep / dive out of the way of a car on a collision course, then stop and
+///   walk back to the sidewalk; if hit anyway they're knocked down (ballistic tumble),
+///   lie there, get up and walk back
+/// - hidden beyond 75 m and outside the view frustum; legs only animate within 45 m
+/// - zero heap allocations per frame: fixed-size value-type state, mutated in place
 ///
 /// Runs on SceneKit's render thread (see `GameLoop`).
 final class CityLifeSystem {
@@ -42,15 +51,33 @@ final class CityLifeSystem {
     private let intersectionMargin: Float = 7.5
     private let turnSpeed: Float = 5.5
     private let gapAhead: Float = 1.6
+    /// Braking (m/s²) the approach profile is shaped for; harder only in emergencies.
+    private let comfortBrake: Float = 4.2
+    private let maxBrake: Float = 9
+    private let acceleration: Float = 2.8
     private let pedestrianVisibleRadius: Float = 75
     private let pedestrianDespawnRadius: Float = 85
     private let pedestrianAnimateRadius: Float = 45
     private let pedestrianRespawnDistance: ClosedRange<Float> = 30 ... 70
+    private let pedestrianRadius: Float = 0.3
+    private let crossingSpeed: Float = 1.5
+    private let crossingChance: Float = 0.4
+    /// Vehicle speed (m/s) above which contact knocks a pedestrian down instead of nudging them.
+    private let knockdownSpeed: Float = 2.5
+    /// Closing speed (m/s) above which a car hitting an AI car shunts it out of its lane.
+    private let shuntSpeed: Float = 2.0
 
     // MARK: State
 
+    private enum CarMode: UInt8 {
+        case driving
+        /// Dynamic body, sliding / spinning after an impact.
+        case knocked
+    }
+
     private struct Car {
         var active = false
+        var mode = CarMode.driving
         var from = 0
         var to = 0
         var next = 0
@@ -60,6 +87,12 @@ final class CityLifeSystem {
         var turning = false
         /// The junction at the end of the current straight leg is a turn.
         var upcomingTurn = false
+        /// Direction indices (see `RoadNetwork.directionIndex`) into and out of the
+        /// junction at `to` (straight leg) or the junction being crossed.
+        var inDirection = 0
+        var outDirection = 0
+        /// Junction this car holds a reservation for, or -1.
+        var reserved = -1
         var p0 = SIMD3<Float>(repeating: 0)
         var p1 = SIMD3<Float>(repeating: 0)
         var p2 = SIMD3<Float>(repeating: 0)
@@ -69,8 +102,10 @@ final class CityLifeSystem {
         var cruise: Float = 11
         var position = SIMD3<Float>(0, -200, 0)
         var forward = SIMD3<Float>(0, 0, 1)
+        var velocity = SIMD3<Float>(repeating: 0)
         var blockedTime: Float = 0
-        /// -1 clear, ≥ 0 waiting for that AI car, -2 waiting for something else.
+        /// -1 clear, ≥ 0 waiting for that AI car, -2 vehicle / player / ray hit,
+        /// -3 pedestrian, -4 stop line (junction busy or zebra occupied).
         var blockedBy = -1
         var rayGap: Float = .greatestFiniteMagnitude
         var rayAge: Float = 10
@@ -79,10 +114,30 @@ final class CityLifeSystem {
         var turnSign: Float = 0
         var wheelRadius: Float = 0.35
         var halfLength: Float = 2.3
+        var halfWidth: Float = 0.95
+        var knockedTime: Float = 0
+        var settledTime: Float = 0
+
+        var movement: Int { inDirection * 4 + outDirection }
+    }
+
+    private enum PedestrianMode: UInt8 {
+        case walking
+        case waitingToCross
+        case crossing
+        /// Quick sidestep / dive away from a car.
+        case evading
+        /// Standing still after evading.
+        case stunned
+        case knocked
+        case recovering
+        /// Walking back to the sidewalk loop.
+        case returning
     }
 
     private struct Pedestrian {
         var active = false
+        var mode = PedestrianMode.walking
         var block = 0
         var s: Float = 0
         var direction: Float = 1
@@ -93,6 +148,38 @@ final class CityLifeSystem {
         var yaw: Float = 0
         var position = SIMD3<Float>(0, -200, 0)
         var visible = true
+        var onRoad = false
+        var lastSegment = -1
+        var crossCooldown: Float = 0
+        var timer: Float = 0
+        // Crossing
+        var crossStart = SIMD3<Float>(repeating: 0)
+        var crossEnd = SIMD3<Float>(repeating: 0)
+        var crossLength: Float = 1
+        var crossProgress: Float = 0
+        var crossJunction = -1
+        var crossArm = 0
+        var crossTargetBlock = 0
+        var crossTargetS: Float = 0
+        // Evade / knockdown / return
+        var velocity = SIMD3<Float>(repeating: 0)
+        var tumbleAxis = SIMD3<Float>(1, 0, 0)
+        var tumble: Float = 0
+        var target = SIMD3<Float>(repeating: 0)
+        var targetS: Float = 0
+    }
+
+    /// Something that can hit a pedestrian or shunt a traffic car this frame.
+    private struct Threat {
+        var position = SIMD3<Float>(repeating: 0)
+        var forward = SIMD3<Float>(0, 0, 1)
+        var velocity = SIMD3<Float>(repeating: 0)
+        var halfWidth: Float = 0.9
+        var halfLength: Float = 2.2
+        /// Index into `VehicleSystem.vehicles`, or -1.
+        var vehicle = -1
+        /// Index of the AI car, or -1.
+        var traffic = -1
     }
 
     private let roads: RoadNetwork
@@ -101,18 +188,29 @@ final class CityLifeSystem {
 
     private var cars = ContiguousArray<Car>()
     private var carNodes = ContiguousArray<SCNNode>()
+    /// Collision shapes for each car's two bodies: kinematic while driving, dynamic once hit.
+    private var kinematicShapes = ContiguousArray<SCNPhysicsShape>()
+    private var dynamicShapes = ContiguousArray<SCNPhysicsShape>()
     /// Four wheel nodes per car (FL, FR, RL, RR), flattened; nil for missing wheels.
     private var carWheels = ContiguousArray<SCNNode?>()
     private var rayCursor = 0
     private let rayOptions: [SCNPhysicsWorld.TestOption: Any] = [
-        .collisionBitMask: NSNumber(value: PhysicsCategory.vehicle | PhysicsCategory.player),
+        .collisionBitMask: NSNumber(value: PhysicsCategory.vehicle | PhysicsCategory.player
+                                    | PhysicsCategory.pedestrian),
         .searchMode: SCNPhysicsWorld.TestSearchMode.closest.rawValue
     ]
+    /// [movement × 16 + movement]: true if the two junction paths come within a car's width.
+    private let conflicts: [Bool]
+    /// Four reservation slots per junction (car index or -1).
+    private var junctionSlots: ContiguousArray<Int16>
+    /// Pedestrians currently on each zebra, indexed junction × 4 + arm direction.
+    private var crosswalkCounts: ContiguousArray<UInt8>
 
     private var pedestrians = ContiguousArray<Pedestrian>()
     private var pedestrianRoots = ContiguousArray<SCNNode>()
     private var pedestrianLeftLegs = ContiguousArray<SCNNode>()
     private var pedestrianRightLegs = ContiguousArray<SCNNode>()
+    private var threats = ContiguousArray<Threat>()
     private var populated = false
 
     /// Root node of every pooled traffic car (for LOD registration).
@@ -120,12 +218,18 @@ final class CityLifeSystem {
 
     var activeTraffic: Int { cars.reduce(0) { $0 + ($1.active ? 1 : 0) } }
     var activePedestrians: Int { pedestrians.reduce(0) { $0 + ($1.active ? 1 : 0) } }
+    /// Pedestrians within range but hidden because they're outside the view frustum (HUD `C`).
+    private(set) var culledPedestrians = 0
 
     // MARK: - Setup
 
     init(scene: SCNScene, roads: RoadNetwork, vehicleModels: [VehicleModelAsset], seed: UInt64 = 0xC17E) {
         self.roads = roads
         rng = SeededGenerator(seed: seed)
+        conflicts = CityLifeSystem.buildConflictTable(lane: roads.laneOffset, margin: 7.5)
+        junctionSlots = ContiguousArray(repeating: -1, count: roads.nodeCount * 4)
+        crosswalkCounts = ContiguousArray(repeating: 0, count: roads.nodeCount * 4)
+        threats.reserveCapacity(CityLifeSystem.trafficPoolSize + 8)
 
         cars.reserveCapacity(CityLifeSystem.trafficPoolSize)
         carWheels.reserveCapacity(CityLifeSystem.trafficPoolSize * 4)
@@ -137,9 +241,12 @@ final class CityLifeSystem {
             var car = Car()
             car.wheelRadius = built.wheelRadius
             car.halfLength = built.halfLength
+            car.halfWidth = built.halfWidth
             car.cruise = Float.random(in: 9 ... 13, using: &rng)
             cars.append(car)
             carNodes.append(built.node)
+            kinematicShapes.append(built.kinematicShape)
+            dynamicShapes.append(built.dynamicShape)
             carWheels.append(contentsOf: built.wheels)
             built.node.simdPosition = SIMD3<Float>(0, -200, 0)
             built.node.isHidden = true
@@ -165,17 +272,23 @@ final class CityLifeSystem {
             root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.92 ... 1.08, using: &rng))
             root.simdPosition = SIMD3<Float>(0, -200, 0)
             root.isHidden = true
+            root.physicsBody = Mannequin.makeBody(radius: pedestrianRadius)
             scene.rootNode.addChildNode(root)
 
             var pedestrian = Pedestrian()
             pedestrian.speed = Float.random(in: 1.1 ... 1.6, using: &rng)
             pedestrian.nextPause = Float.random(in: 8 ... 40, using: &rng)
+            pedestrian.crossCooldown = Float.random(in: 0 ... 15, using: &rng)
             pedestrian.visible = false
             pedestrians.append(pedestrian)
             pedestrianRoots.append(root)
             pedestrianLeftLegs.append(left)
             pedestrianRightLegs.append(right)
         }
+
+        #if DEBUG
+        auditLanes()
+        #endif
     }
 
     /// Caps the number of active cars / pedestrians (thermal or memory pressure).
@@ -196,10 +309,11 @@ final class CityLifeSystem {
                        onFootPlayer: SIMD3<Float>?, vehicles: VehicleSystem, physicsWorld: SCNPhysicsWorld) {
         guard dt > 0 else { return }
         if !populated { populate(focus: focus, cameraForward: cameraForward) }
+        gatherThreats(vehicles: vehicles, includeDrivingTraffic: false)
 
         // One raycast per frame, round-robin.
         rayCursor = (rayCursor + 1) % CityLifeSystem.trafficPoolSize
-        if cars[rayCursor].active { castRay(rayCursor, physicsWorld: physicsWorld) }
+        if cars[rayCursor].active, cars[rayCursor].mode == .driving { castRay(rayCursor, physicsWorld: physicsWorld) }
 
         var spawnedThisFrame = false
         for i in 0..<CityLifeSystem.trafficPoolSize {
@@ -212,6 +326,24 @@ final class CityLifeSystem {
                 }
                 continue
             }
+
+            if cars[i].mode == .knocked {
+                updateKnocked(i, dt: dt)
+                let offset = cars[i].position - focus
+                let distance = simd_length(offset)
+                let hidden = distance > 60 || simd_dot(offset / max(distance, 0.01), cameraForward) < 0.3
+                let settled = cars[i].knockedTime > 3 && cars[i].settledTime > 1.5
+                if distance > despawnRadius || (settled && (hidden || distance > 45))
+                    || (cars[i].knockedTime > 30 && distance > 20) {
+                    restoreKinematic(i)
+                    if !spawnCar(i, focus: focus, cameraForward: cameraForward, distance: respawnDistance,
+                                 preferHidden: true) {
+                        parkCar(i)
+                    }
+                }
+                continue
+            }
+
             driveCar(i, dt: dt, onFootPlayer: onFootPlayer, vehicles: vehicles)
 
             let offset = cars[i].position - focus
@@ -219,11 +351,17 @@ final class CityLifeSystem {
             let hidden = distance > 60 || simd_dot(offset / max(distance, 0.01), cameraForward) < 0.3
             let stuck = (cars[i].blockedTime > 6 && cars[i].blockedBy == -2 && hidden)
                 || (cars[i].blockedTime > 15 && distance > 25)
-            if distance > despawnRadius || stuck {
+            // Lanes never touch a curb (see `auditLanes`); this only guards against bad state.
+            let offRoad = roads.isOnBlock(SIMD2<Float>(cars[i].position.x, cars[i].position.z), margin: -0.5)
+            if distance > despawnRadius || stuck || offRoad {
                 if !spawnCar(i, focus: focus, cameraForward: cameraForward, distance: respawnDistance,
                              preferHidden: true) {
                     parkCar(i)
                 }
+                continue
+            }
+            if impactThreat(for: i, dt: dt) {
+                knock(i)
                 continue
             }
             placeCar(i, dt: dt)
@@ -235,17 +373,19 @@ final class CityLifeSystem {
         let forward = cars[i].forward
         let right = RoadNetwork.right(of: forward)
         let look = 8 + cars[i].speed * 1.8
+        let halfLength = cars[i].halfLength
         var gap = Float.greatestFiniteMagnitude
         var blocker = -1
 
-        // Other AI cars in our lane ahead.
+        // Other AI cars in our lane ahead (knocked ones too, wherever they slid).
         for j in 0..<CityLifeSystem.trafficPoolSize where j != i && cars[j].active {
             let relative = cars[j].position - position
             let ahead = simd_dot(relative, forward)
-            guard ahead > 0, ahead < look, abs(simd_dot(relative, right)) < 2.3 else { continue }
+            let lateralLimit = cars[j].mode == .knocked ? 1.2 + cars[j].halfLength : 2.3
+            guard ahead > 0, ahead < look, abs(simd_dot(relative, right)) < lateralLimit else { continue }
             // Two cars waiting for each other (crossing paths): the lower index goes first.
             if cars[j].blockedBy == i && i < j { continue }
-            let g = ahead - cars[i].halfLength - cars[j].halfLength
+            let g = ahead - halfLength - cars[j].halfLength
             if g < gap { gap = g; blocker = j }
         }
         // Parked cars and the player's car.
@@ -254,15 +394,24 @@ final class CityLifeSystem {
             let ahead = simd_dot(relative, forward)
             // 2.0 m lateral: curb-parked cars (2.3 m from our lane) don't block us.
             guard ahead > 0, ahead < look, abs(simd_dot(relative, right)) < 2.0 else { continue }
-            let g = ahead - cars[i].halfLength - 2.3
+            let g = ahead - halfLength - 2.3
             if g < gap { gap = g; blocker = -2 }
+        }
+        // Pedestrians on the asphalt (crossing, walking back, knocked down).
+        for j in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[j].active && pedestrians[j].onRoad {
+            let relative = pedestrians[j].position - position
+            let ahead = simd_dot(relative, forward)
+            guard ahead > -halfLength, ahead < look,
+                  abs(simd_dot(relative, right)) < cars[i].halfWidth + 0.9 else { continue }
+            let g = ahead - halfLength - 0.6
+            if g < gap { gap = g; blocker = -3 }
         }
         // The player on foot.
         if let player = onFootPlayer {
             let relative = player - position
             let ahead = simd_dot(relative, forward)
             if ahead > 0, ahead < look, abs(simd_dot(relative, right)) < 1.6 {
-                let g = ahead - cars[i].halfLength - 0.8
+                let g = ahead - halfLength - 0.8
                 if g < gap { gap = g; blocker = -2 }
             }
         }
@@ -273,13 +422,48 @@ final class CityLifeSystem {
             blocker = -2
         }
 
+        // Stop line: junction reservation and zebra crossings.
+        var clearance = gap - gapAhead
+        if !cars[i].inJunction {
+            let junction = cars[i].to
+            let remaining = (1 - cars[i].t) * cars[i].length
+            let toStopLine = remaining - (roads.stopLineOffset + halfLength - intersectionMargin)
+            if cars[i].reserved != junction {
+                let nearArm = cars[i].inDirection ^ 1
+                let pedestriansWaiting = crosswalkCounts[junction * 4 + nearArm] > 0
+                    || crosswalkCounts[junction * 4 + cars[i].outDirection] > 0
+                let brakingDistance = cars[i].speed * cars[i].speed / (2 * comfortBrake) + 4
+                // Past the line already (respawned there): commit rather than stop on the zebra.
+                let committed = toStopLine < -0.5
+                if (!pedestriansWaiting || committed) && toStopLine < brakingDistance {
+                    _ = reserve(i, junction)
+                }
+                if cars[i].reserved != junction, toStopLine < clearance {
+                    clearance = toStopLine
+                    blocker = -4
+                }
+            }
+        }
+
         var target = cars[i].turning ? turnSpeed : cars[i].cruise
         if !cars[i].inJunction && cars[i].upcomingTurn {
             let remaining = (1 - cars[i].t) * cars[i].length
-            target = min(target, turnSpeed + remaining * 0.55)     // ease off into the turn
+            target = min(target, (turnSpeed * turnSpeed + 2 * comfortBrake * remaining).squareRoot())
         }
-        target = min(target, max(gap - gapAhead, 0) * 1.1)
-        let rate: Float = target > cars[i].speed ? 2.8 : 9
+        let hasObstacle = clearance < .greatestFiniteMagnitude / 2
+        if hasObstacle {
+            target = min(target, (2 * comfortBrake * max(clearance, 0)).squareRoot())
+        }
+
+        // Accelerate gently; brake exactly as hard as the remaining distance needs.
+        var rate = acceleration
+        if target < cars[i].speed {
+            rate = comfortBrake
+            if hasObstacle {
+                let needed = cars[i].speed * cars[i].speed / (2 * max(clearance, 0.05))
+                rate = min(max(needed, comfortBrake), maxBrake)
+            }
+        }
         cars[i].speed += min(max(target - cars[i].speed, -rate * dt), rate * dt)
         cars[i].speed = max(cars[i].speed, 0)
 
@@ -297,17 +481,25 @@ final class CityLifeSystem {
         // Advance along the current leg.
         cars[i].t += cars[i].speed * dt / max(cars[i].length, 0.1)
         if cars[i].t >= 1 {
-            let carry = (cars[i].t - 1) * cars[i].length
-            if cars[i].inJunction {
-                cars[i].from = cars[i].to
-                cars[i].to = cars[i].next
-                beginStraight(i)
+            if !cars[i].inJunction && cars[i].reserved != cars[i].to && !reserve(i, cars[i].to) {
+                // Never enter a junction we don't hold (the stop line should have caught this).
+                cars[i].t = 1
+                cars[i].speed = 0
             } else {
-                beginJunction(i)
+                let carry = (cars[i].t - 1) * cars[i].length
+                if cars[i].inJunction {
+                    release(i)
+                    cars[i].from = cars[i].to
+                    cars[i].to = cars[i].next
+                    beginStraight(i)
+                } else {
+                    beginJunction(i)
+                }
+                cars[i].t = min(carry / max(cars[i].length, 0.1), 0.95)
             }
-            cars[i].t = min(carry / max(cars[i].length, 0.1), 0.95)
         }
         evaluate(i)
+        cars[i].velocity = cars[i].forward * cars[i].speed
     }
 
     private func castRay(_ i: Int, physicsWorld: SCNPhysicsWorld) {
@@ -325,6 +517,103 @@ final class CityLifeSystem {
         cars[i].rayAge = 0
     }
 
+    // MARK: Junctions
+
+    /// Takes one of `junction`'s slots if no current holder's path crosses ours.
+    @discardableResult
+    private func reserve(_ i: Int, _ junction: Int) -> Bool {
+        if cars[i].reserved == junction { return true }
+        let base = junction * 4
+        var openSlot = -1
+        for k in 0..<4 {
+            let holder = Int(junctionSlots[base + k])
+            if holder < 0 {
+                if openSlot < 0 { openSlot = k }
+                continue
+            }
+            if holder == i { continue }
+            if conflicts[cars[i].movement * 16 + cars[holder].movement] { return false }
+        }
+        guard openSlot >= 0 else { return false }
+        release(i)
+        junctionSlots[base + openSlot] = Int16(i)
+        cars[i].reserved = junction
+        return true
+    }
+
+    private func release(_ i: Int) {
+        let junction = cars[i].reserved
+        guard junction >= 0 else { return }
+        let base = junction * 4
+        for k in 0..<4 where Int(junctionSlots[base + k]) == i {
+            junctionSlots[base + k] = -1
+        }
+        cars[i].reserved = -1
+    }
+
+    // MARK: Impacts
+
+    /// True if a moving car (the striker) will overlap AI car `i` within the next
+    /// frame and a half, closing faster than `shuntSpeed`. Both boxes are moved
+    /// forward along their velocities first, so cars merely passing close by
+    /// (a parked car at the curb) never count.
+    private func impactThreat(for i: Int, dt: Float) -> Bool {
+        let mine = cars[i]
+        let lookahead = dt * 1.5
+        let myNext = mine.position + mine.velocity * lookahead
+        for k in threats.indices where threats[k].traffic != i {
+            let threat = threats[k]
+            let strikerSpeed = simd_length(SIMD2<Float>(threat.velocity.x, threat.velocity.z))
+            let relative = threat.velocity - mine.velocity
+            let closing = simd_length(SIMD2<Float>(relative.x, relative.z))
+            guard strikerSpeed > shuntSpeed, closing > shuntSpeed,
+                  abs(threat.position.y - mine.position.y) < 2 else { continue }
+            let theirNext = threat.position + threat.velocity * lookahead
+            if CityLifeSystem.boxesOverlap(myNext, mine.forward, mine.halfWidth, mine.halfLength,
+                                           theirNext, threat.forward, threat.halfWidth, threat.halfLength,
+                                           margin: 0.05) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Swaps in the dynamic body so physics resolves the hit: the car is shunted,
+    /// spins and slides to a stop (yaw only, it never flips).
+    private func knock(_ i: Int) {
+        release(i)
+        cars[i].mode = .knocked
+        cars[i].knockedTime = 0
+        cars[i].settledTime = 0
+        cars[i].blockedTime = 0
+        let body = CityLifeSystem.makeDynamicBody(dynamicShapes[i])
+        carNodes[i].physicsBody = body
+        let v = cars[i].velocity
+        body.velocity = SCNVector3(x: v.x, y: 0, z: v.z)
+    }
+
+    private func updateKnocked(_ i: Int, dt: Float) {
+        let presentation = carNodes[i].presentation
+        cars[i].position = presentation.simdWorldPosition
+        var forward = presentation.simdConvertVector(SIMD3<Float>(0, 0, 1), to: nil)
+        forward.y = 0
+        if simd_length_squared(forward) > 1e-6 { cars[i].forward = simd_normalize(forward) }
+        if let v = carNodes[i].physicsBody?.velocity {
+            cars[i].velocity = SIMD3<Float>(v.x, v.y, v.z)
+        }
+        let flat = simd_length(SIMD2<Float>(cars[i].velocity.x, cars[i].velocity.z))
+        cars[i].speed = flat
+        cars[i].knockedTime += dt
+        cars[i].settledTime = flat < 0.6 ? cars[i].settledTime + dt : 0
+    }
+
+    private func restoreKinematic(_ i: Int) {
+        guard cars[i].mode == .knocked else { return }
+        carNodes[i].physicsBody = CityLifeSystem.makeKinematicBody(kinematicShapes[i])
+        cars[i].mode = .driving
+        cars[i].velocity = .zero
+    }
+
     // MARK: Legs
 
     private func beginStraight(_ i: Int) {
@@ -340,39 +629,57 @@ final class CityLifeSystem {
         cars[i].turning = false
         cars[i].turnSign = 0
         cars[i].t = 0
-        // Decide now where to go at the far junction, so the car can slow for a turn.
+        // Decide now where to go at the far junction, so the car can slow for a turn
+        // and reserve the right path.
         let next = roads.nextNode(after: cars[i].to, from: cars[i].from, using: &rng)
         cars[i].next = next
         let outgoing = simd_normalize(roads.position(of: next) - b)
         cars[i].upcomingTurn = simd_dot(direction, outgoing) <= 0.9
+        cars[i].inDirection = RoadNetwork.directionIndex(direction)
+        cars[i].outDirection = RoadNetwork.directionIndex(outgoing)
     }
 
     /// The curve through the junction at `to`, from our lane into the lane toward `next`.
     private func beginJunction(_ i: Int) {
-        let from = cars[i].from, at = cars[i].to
-        let next = cars[i].next
-        let center = roads.position(of: at)
-        let incoming = simd_normalize(center - roads.position(of: from))
-        let outgoing = simd_normalize(roads.position(of: next) - center)
-        let laneIn = RoadNetwork.right(of: incoming) * roads.laneOffset
-        let laneOut = RoadNetwork.right(of: outgoing) * roads.laneOffset
-        let alignment = simd_dot(incoming, outgoing)
-
+        let center = roads.position(of: cars[i].to)
+        let incoming = simd_normalize(center - roads.position(of: cars[i].from))
+        let outgoing = simd_normalize(roads.position(of: cars[i].next) - center)
+        let curve = CityLifeSystem.junctionCurve(center: center, incoming: incoming, outgoing: outgoing,
+                                                 lane: roads.laneOffset, margin: intersectionMargin)
         cars[i].inJunction = true
-        cars[i].p0 = center - incoming * intersectionMargin + laneIn
-        cars[i].p2 = center + outgoing * intersectionMargin + laneOut
-        if alignment > 0.9 {
-            cars[i].p1 = (cars[i].p0 + cars[i].p2) * 0.5
-        } else if alignment < -0.9 {
-            cars[i].p1 = center + incoming * intersectionMargin * 0.8          // dead-end U-turn
-        } else {
-            cars[i].p1 = center + laneIn + laneOut                              // where the two lanes cross
-        }
-        cars[i].turning = alignment <= 0.9
+        cars[i].p0 = curve.0
+        cars[i].p1 = curve.1
+        cars[i].p2 = curve.2
+        cars[i].turning = simd_dot(incoming, outgoing) <= 0.9
         cars[i].turnSign = simd_cross(incoming, outgoing).y > 0 ? 1 : -1
-        cars[i].length = max((simd_distance(cars[i].p0, cars[i].p2) + simd_distance(cars[i].p0, cars[i].p1)
-                              + simd_distance(cars[i].p1, cars[i].p2)) * 0.5, 0.5)
+        cars[i].length = max((simd_distance(curve.0, curve.2) + simd_distance(curve.0, curve.1)
+                              + simd_distance(curve.1, curve.2)) * 0.5, 0.5)
         cars[i].t = 0
+    }
+
+    /// Control points of the quadratic Bézier through a junction.
+    private static func junctionCurve(center: SIMD3<Float>, incoming: SIMD3<Float>, outgoing: SIMD3<Float>,
+                                      lane: Float, margin: Float) -> (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) {
+        let laneIn = RoadNetwork.right(of: incoming) * lane
+        let laneOut = RoadNetwork.right(of: outgoing) * lane
+        let alignment = simd_dot(incoming, outgoing)
+        let p0 = center - incoming * margin + laneIn
+        let p2 = center + outgoing * margin + laneOut
+        let p1: SIMD3<Float>
+        if alignment > 0.9 {
+            p1 = (p0 + p2) * 0.5
+        } else if alignment < -0.9 {
+            p1 = center + incoming * margin * 0.8          // dead-end U-turn
+        } else {
+            p1 = center + laneIn + laneOut                  // where the two lanes cross
+        }
+        return (p0, p1, p2)
+    }
+
+    private static func bezier(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>, _ p2: SIMD3<Float>,
+                               _ t: Float) -> SIMD3<Float> {
+        let u = 1 - t
+        return u * u * p0 + 2 * u * t * p1 + t * t * p2
     }
 
     private func evaluate(_ i: Int) {
@@ -418,6 +725,8 @@ final class CityLifeSystem {
     /// where the camera isn't looking and never on top of another car.
     private func spawnCar(_ i: Int, focus: SIMD3<Float>, cameraForward: SIMD3<Float>,
                           distance: ClosedRange<Float>, preferHidden: Bool) -> Bool {
+        restoreKinematic(i)
+        release(i)
         candidates: for attempt in 0..<24 {
             let from = Int.random(in: 0..<roads.nodeCount, using: &rng)
             let to = roads.neighbor(of: from, Int.random(in: 0..<4, using: &rng))
@@ -425,7 +734,8 @@ final class CityLifeSystem {
             cars[i].from = from
             cars[i].to = to
             beginStraight(i)
-            cars[i].t = Float.random(in: 0.05 ... 0.9, using: &rng)
+            // Stay short of the far stop line so a fresh car never appears on a zebra.
+            cars[i].t = Float.random(in: 0.05 ... 0.6, using: &rng)
             evaluate(i)
 
             let offset = cars[i].position - focus
@@ -438,7 +748,9 @@ final class CityLifeSystem {
             }
 
             cars[i].active = true
+            cars[i].mode = .driving
             cars[i].speed = cars[i].cruise * 0.6
+            cars[i].velocity = cars[i].forward * cars[i].speed
             cars[i].blockedTime = 0
             cars[i].blockedBy = -1
             cars[i].rayAge = 10
@@ -450,19 +762,25 @@ final class CityLifeSystem {
     }
 
     private func parkCar(_ i: Int) {
+        restoreKinematic(i)
+        release(i)
         cars[i].active = false
         cars[i].speed = 0
+        cars[i].velocity = .zero
         cars[i].position = SIMD3<Float>(0, -200, 0)
         carNodes[i].isHidden = true
         carNodes[i].simdPosition = cars[i].position
+        carNodes[i].simdOrientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
     }
 
-    // MARK: - Pedestrians (after the camera moves)
+    // MARK: - Pedestrians (after physics and the camera)
 
     func updatePedestrians(deltaTime dt: Float, focus: SIMD3<Float>, cameraForward: SIMD3<Float>,
-                           camera: SCNNode, renderer: (any SCNSceneRenderer)?) {
+                           vehicles: VehicleSystem, frustum: ViewFrustum?) {
         guard dt > 0, populated else { return }
+        gatherThreats(vehicles: vehicles, includeDrivingTraffic: true)
         var spawnedThisFrame = false
+        var culled = 0
         for i in 0..<CityLifeSystem.pedestrianPoolSize {
             if !pedestrians[i].active {
                 if i < budget.pedestrians, !spawnedThisFrame {
@@ -473,7 +791,69 @@ final class CityLifeSystem {
                 continue
             }
 
-            // Walk / pause.
+            pedestrians[i].crossCooldown -= dt
+            let moving = stepPedestrian(i, dt: dt, focus: focus)
+            let mode = pedestrians[i].mode
+            if mode != .knocked && mode != .recovering {
+                _ = reactToThreats(i, vehicles: vehicles)
+            }
+
+            let position = pedestrians[i].position
+            pedestrians[i].onRoad = !roads.isOnBlock(SIMD2<Float>(position.x, position.z))
+            let distance = simd_distance(position, focus)
+            if distance > pedestrianDespawnRadius {
+                if !spawnPedestrian(i, focus: focus, cameraForward: cameraForward,
+                                    distance: pedestrianRespawnDistance, preferHidden: true) {
+                    parkPedestrian(i)
+                }
+                continue
+            }
+
+            // Hidden when far away or outside the view (close ones stay for their shadows).
+            let inFrustum = frustum?.intersects(center: position + SIMD3<Float>(0, 0.9, 0), radius: 1.3) ?? true
+            let inRange = distance < pedestrianVisibleRadius
+            if inRange && !inFrustum && distance > 14 { culled += 1 }
+            let visible = inRange && (inFrustum || distance <= 14)
+            if visible != pedestrians[i].visible {
+                pedestrians[i].visible = visible
+                pedestrianRoots[i].isHidden = !visible
+            }
+            let root = pedestrianRoots[i]
+            guard visible else {
+                // Keep the collider where the person is even while not drawn.
+                root.simdPosition = position
+                continue
+            }
+
+            var bob: Float = 0
+            if distance < pedestrianAnimateRadius && inFrustum {
+                if moving {
+                    let pace: Float = mode == .evading ? 3 : 1
+                    pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2 * pace)
+                        .truncatingRemainder(dividingBy: 2 * Float.pi)
+                }
+                let lying = pedestrians[i].tumble > 0.05
+                let swing: Float = moving && !lying ? sin(pedestrians[i].phase) * 0.45 : (lying ? 0.25 : 0)
+                bob = moving && !lying ? abs(cos(pedestrians[i].phase)) * 0.03 : 0
+                pedestrianLeftLegs[i].simdOrientation = simd_quatf(angle: swing, axis: SIMD3<Float>(1, 0, 0))
+                pedestrianRightLegs[i].simdOrientation = simd_quatf(angle: -swing, axis: SIMD3<Float>(1, 0, 0))
+            }
+            let tumble = pedestrians[i].tumble
+            root.simdPosition = position + SIMD3<Float>(0, bob + 0.2 * sin(tumble), 0)
+            let yaw = simd_quatf(angle: pedestrians[i].yaw, axis: SIMD3<Float>(0, 1, 0))
+            if tumble > 0.001 {
+                root.simdOrientation = simd_quatf(angle: tumble, axis: pedestrians[i].tumbleAxis) * yaw
+            } else {
+                root.simdOrientation = yaw
+            }
+        }
+        culledPedestrians = culled
+    }
+
+    /// Advances pedestrian `i` by its mode. Returns true if its legs should be walking.
+    private func stepPedestrian(_ i: Int, dt: Float, focus: SIMD3<Float>) -> Bool {
+        switch pedestrians[i].mode {
+        case .walking:
             var moving = false
             if pedestrians[i].pause > 0 {
                 pedestrians[i].pause -= dt
@@ -486,12 +866,19 @@ final class CityLifeSystem {
                     pedestrians[i].nextPause = Float.random(in: 12 ... 40, using: &rng)
                 }
             }
-
-            let (local, along) = loopPoint(i)
-            let center = roads.blockCenters[pedestrians[i].block]
-            let facing = SIMD3<Float>(along.x, 0, along.y) * pedestrians[i].direction
-            let position = SIMD3<Float>(center.x + local.x, roads.curbHeight, center.y + local.y)
+            let segment = loopSegment(i)
+            if segment != pedestrians[i].lastSegment {
+                let previous = pedestrians[i].lastSegment
+                pedestrians[i].lastSegment = segment
+                if previous >= 0, pedestrians[i].crossCooldown <= 0,
+                   Float.random(in: 0 ... 1, using: &rng) < crossingChance {
+                    let corner = pedestrians[i].direction > 0 ? segment : (segment + 1) % 4
+                    if beginWaitingToCross(i, corner: corner) { return false }
+                }
+            }
+            let (position, facing) = loopPosition(i)
             pedestrians[i].position = position
+            turn(i, toward: facing, dt: dt)
 
             // Wait for the player if they're right in front.
             let toPlayer = focus - position
@@ -499,49 +886,351 @@ final class CityLifeSystem {
             if moving, ahead > 0, ahead < 1.8, abs(simd_dot(toPlayer, RoadNetwork.right(of: facing))) < 0.8 {
                 pedestrians[i].pause = max(pedestrians[i].pause, 0.6)
             }
+            return moving
 
-            let distance = simd_distance(position, focus)
-            if distance > pedestrianDespawnRadius {
-                if !spawnPedestrian(i, focus: focus, cameraForward: cameraForward,
-                                    distance: pedestrianRespawnDistance, preferHidden: true) {
-                    parkPedestrian(i)
+        case .waitingToCross:
+            pedestrians[i].timer += dt
+            pedestrians[i].position = pedestrians[i].crossStart
+            turn(i, toward: simd_normalize(pedestrians[i].crossEnd - pedestrians[i].crossStart), dt: dt)
+            if crossingIsClear(i) {
+                pedestrians[i].mode = .crossing
+                pedestrians[i].crossProgress = 0
+                let slot = pedestrians[i].crossJunction * 4 + pedestrians[i].crossArm
+                crosswalkCounts[slot] = crosswalkCounts[slot] &+ 1
+            } else if pedestrians[i].timer > 9 {
+                // Give up and keep walking round the block.
+                pedestrians[i].mode = .walking
+                pedestrians[i].crossCooldown = 12
+            }
+            return false
+
+        case .crossing:
+            pedestrians[i].crossProgress += crossingSpeed * dt
+            let t = min(pedestrians[i].crossProgress / pedestrians[i].crossLength, 1)
+            var position = simd_mix(pedestrians[i].crossStart, pedestrians[i].crossEnd, SIMD3<Float>(repeating: t))
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            turn(i, toward: simd_normalize(pedestrians[i].crossEnd - pedestrians[i].crossStart), dt: dt)
+            if t >= 1 {
+                endCrossing(i)
+                pedestrians[i].block = pedestrians[i].crossTargetBlock
+                pedestrians[i].s = pedestrians[i].crossTargetS
+                pedestrians[i].lastSegment = loopSegment(i)
+                pedestrians[i].crossCooldown = 20
+                pedestrians[i].mode = .walking
+            }
+            return true
+
+        case .evading:
+            pedestrians[i].timer -= dt
+            var position = pedestrians[i].position + pedestrians[i].velocity * dt
+            pedestrians[i].velocity *= exp(-3.5 * dt)
+            position = keepOutOfBuildings(position)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            if pedestrians[i].timer <= 0 {
+                pedestrians[i].mode = .stunned
+                pedestrians[i].timer = 1.1
+            }
+            return true
+
+        case .stunned:
+            pedestrians[i].timer -= dt
+            if pedestrians[i].timer <= 0 { beginReturn(i) }
+            return false
+
+        case .knocked:
+            pedestrians[i].timer += dt
+            pedestrians[i].velocity.y -= 9.81 * dt
+            var position = pedestrians[i].position + pedestrians[i].velocity * dt
+            position = keepOutOfBuildings(position)
+            let ground = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].tumble = min(pedestrians[i].tumble + dt * 7, Float.pi / 2)
+            var landed = false
+            if position.y <= ground {
+                position.y = ground
+                landed = true
+                if pedestrians[i].velocity.y < 0 {
+                    pedestrians[i].velocity.y = pedestrians[i].velocity.y < -2.5 ? -pedestrians[i].velocity.y * 0.2 : 0
                 }
-                continue
-            }
-
-            let visible = distance < pedestrianVisibleRadius
-            if visible != pedestrians[i].visible {
-                pedestrians[i].visible = visible
-                pedestrianRoots[i].isHidden = !visible
-            }
-            guard visible else { continue }
-
-            let targetYaw = atan2(facing.x, facing.z)
-            pedestrians[i].yaw += shortestAngle(from: pedestrians[i].yaw, to: targetYaw) * smoothingFactor(10, dt)
-            let root = pedestrianRoots[i]
-
-            var bob: Float = 0
-            let inView = distance < pedestrianAnimateRadius
-                && (renderer?.isNode(root, insideFrustumOf: camera) ?? true)
-            if inView {
-                if moving {
-                    pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2)
-                        .truncatingRemainder(dividingBy: 2 * Float.pi)
+                // Sliding friction on the ground.
+                let horizontal = SIMD2<Float>(pedestrians[i].velocity.x, pedestrians[i].velocity.z)
+                let speed = simd_length(horizontal)
+                if speed > 1e-3 {
+                    let scale = max(speed - 7 * dt, 0) / speed
+                    pedestrians[i].velocity.x *= scale
+                    pedestrians[i].velocity.z *= scale
                 }
-                let swing = moving ? sin(pedestrians[i].phase) * 0.45 : 0
-                bob = moving ? abs(cos(pedestrians[i].phase)) * 0.03 : 0
-                pedestrianLeftLegs[i].simdOrientation = simd_quatf(angle: swing, axis: SIMD3<Float>(1, 0, 0))
-                pedestrianRightLegs[i].simdOrientation = simd_quatf(angle: -swing, axis: SIMD3<Float>(1, 0, 0))
             }
-            root.simdPosition = position + SIMD3<Float>(0, bob, 0)
-            root.simdOrientation = simd_quatf(angle: pedestrians[i].yaw, axis: SIMD3<Float>(0, 1, 0))
+            pedestrians[i].position = position
+            let sliding = simd_length(SIMD2<Float>(pedestrians[i].velocity.x, pedestrians[i].velocity.z))
+            if landed && pedestrians[i].timer > 2.8 && sliding < 0.2 {
+                pedestrians[i].mode = .recovering
+                pedestrians[i].velocity = .zero
+            }
+            return false
+
+        case .recovering:
+            pedestrians[i].tumble -= dt * (Float.pi / 2) / 0.9
+            if pedestrians[i].tumble <= 0 {
+                pedestrians[i].tumble = 0
+                beginReturn(i)
+            }
+            return false
+
+        case .returning:
+            let toTarget = pedestrians[i].target - pedestrians[i].position
+            let flat = SIMD3<Float>(toTarget.x, 0, toTarget.z)
+            let distance = simd_length(flat)
+            if distance < 0.15 {
+                pedestrians[i].mode = .walking
+                pedestrians[i].s = pedestrians[i].targetS
+                pedestrians[i].lastSegment = loopSegment(i)
+                return false
+            }
+            let direction = flat / distance
+            var position = pedestrians[i].position + direction * min(1.6 * dt, distance)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            turn(i, toward: direction, dt: dt)
+            return true
         }
     }
 
+    private func turn(_ i: Int, toward facing: SIMD3<Float>, dt: Float) {
+        guard simd_length_squared(facing) > 1e-6 else { return }
+        let targetYaw = atan2(facing.x, facing.z)
+        pedestrians[i].yaw += shortestAngle(from: pedestrians[i].yaw, to: targetYaw) * smoothingFactor(10, dt)
+    }
+
+    // MARK: Pedestrian reactions
+
+    /// Contact with a car → knockdown (fast) or nudge (slow); a car on a collision
+    /// course → evasive sidestep. Returns true if the pedestrian reacted.
+    private func reactToThreats(_ i: Int, vehicles: VehicleSystem) -> Bool {
+        let position = pedestrians[i].position
+        let canEvade = pedestrians[i].mode != .evading
+        for k in threats.indices {
+            let threat = threats[k]
+            let relative = position - threat.position
+            guard abs(relative.y) < 2.2 else { continue }
+            let flat = SIMD3<Float>(relative.x, 0, relative.z)
+            guard simd_length_squared(flat) < 900 else { continue }
+            let velocity = SIMD3<Float>(threat.velocity.x, 0, threat.velocity.z)
+            let speed = simd_length(velocity)
+            let right = RoadNetwork.right(of: threat.forward)
+            let lateral = simd_dot(flat, right)
+            let along = simd_dot(flat, threat.forward)
+            let dx = max(abs(lateral) - threat.halfWidth, 0)
+            let dz = max(abs(along) - threat.halfLength, 0)
+
+            let lateralSign: Float = lateral >= 0 ? 1 : -1
+            if dx * dx + dz * dz < pedestrianRadius * pedestrianRadius {
+                if speed > knockdownSpeed {
+                    knockDown(i, threat: threat, velocity: velocity, speed: speed, vehicles: vehicles)
+                } else {
+                    // Slow contact: step out of the car's way, then stop.
+                    let alongSign: Float = along >= 0 ? 1 : -1
+                    let sideways = abs(lateral) - threat.halfWidth > abs(along) - threat.halfLength
+                    let away: SIMD3<Float> = sideways ? right * lateralSign : threat.forward * alongSign
+                    startEvade(i, velocity: away * 2.2, duration: 0.35)
+                }
+                return true
+            }
+
+            guard canEvade, speed > 3 else { continue }
+            let time = simd_dot(flat, velocity) / (speed * speed)
+            guard time > 0.12, time < 1.3 else { continue }
+            let miss = flat - velocity * time
+            let missDistance = simd_length(miss)
+            guard missDistance < threat.halfWidth + 1.0 else { continue }
+            let away: SIMD3<Float> = missDistance > 0.05 ? miss / missDistance : right * lateralSign
+            startEvade(i, velocity: away * 4.6, duration: 0.5)
+            return true
+        }
+        return false
+    }
+
+    private func startEvade(_ i: Int, velocity: SIMD3<Float>, duration: Float) {
+        endCrossing(i)
+        pedestrians[i].mode = .evading
+        pedestrians[i].velocity = velocity
+        pedestrians[i].timer = duration
+        pedestrians[i].pause = 0
+    }
+
+    private func knockDown(_ i: Int, threat: Threat, velocity: SIMD3<Float>, speed: Float, vehicles: VehicleSystem) {
+        endCrossing(i)
+        let direction = velocity / speed
+        var side = pedestrians[i].position - threat.position
+        side -= direction * simd_dot(side, direction)
+        side.y = 0
+        let sideLength = simd_length(side)
+        let lateral = sideLength > 0.05 ? side / sideLength * 1.2 : .zero
+        pedestrians[i].velocity = direction * min(speed * 0.9, 14) + lateral
+            + SIMD3<Float>(0, min(1.8 + speed * 0.12, 4.5), 0)
+        pedestrians[i].tumbleAxis = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), direction))
+        pedestrians[i].mode = .knocked
+        pedestrians[i].timer = 0
+        pedestrians[i].pause = 0
+        // The car feels it too (small: a person is ~5 % of a car's mass).
+        if threat.vehicle >= 0, threat.vehicle < vehicles.vehicles.count {
+            vehicles.vehicles[threat.vehicle].applyImpulse(-direction * 40 * min(speed, 12))
+        }
+    }
+
+    /// After evading or getting up: walk back to the nearest point of the nearest block loop.
+    private func beginReturn(_ i: Int) {
+        let position = pedestrians[i].position
+        pedestrians[i].block = roads.nearestBlock(to: SIMD2<Float>(position.x, position.z))
+        let (point, s) = nearestLoopPoint(i, to: position)
+        pedestrians[i].target = point
+        pedestrians[i].targetS = s
+        pedestrians[i].mode = .returning
+    }
+
+    /// Thrown pedestrians land on the sidewalk in front of a building, never inside it.
+    private func keepOutOfBuildings(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        let (bx, bz) = roads.blockCoordinates(near: SIMD2<Float>(p.x, p.z))
+        guard roads.blockIndex(bx, bz) >= 0 else { return p }
+        let center = SIMD2<Float>(Float(bx), Float(bz)) * roads.blockPitch
+        let inner = roads.sidewalkPath - 0.5
+        var local = SIMD2<Float>(p.x, p.z) - center
+        guard abs(local.x) < inner, abs(local.y) < inner else { return p }
+        if abs(local.x) > abs(local.y) {
+            local.x = local.x >= 0 ? inner : -inner
+        } else {
+            local.y = local.y >= 0 ? inner : -inner
+        }
+        return SIMD3<Float>(center.x + local.x, p.y, center.y + local.y)
+    }
+
+    // MARK: Crossing the road
+
+    /// At loop corner `corner` (0 … 3, see `loopPoint`), picks a zebra to a
+    /// neighbouring block and starts waiting at the curb.
+    private func beginWaitingToCross(_ i: Int, corner: Int) -> Bool {
+        let signs: [(Float, Float)] = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        let (sx, sz) = signs[corner]
+        let perSide = roads.blocksPerSide
+        let bx = pedestrians[i].block / perSide - roads.blockGridRadius
+        let bz = pedestrians[i].block % perSide - roads.blockGridRadius
+        let alongX = roads.blockIndex(bx + Int(sx), bz) >= 0
+        let alongZ = roads.blockIndex(bx, bz + Int(sz)) >= 0
+        guard alongX || alongZ else { return false }
+        let crossX = alongX && (!alongZ || Bool.random(using: &rng))
+
+        let half = loopHalf(i)
+        let pitch = roads.blockPitch
+        let center = roads.blockCenters[pedestrians[i].block]
+        let y = roads.curbHeight
+        let start = SIMD3<Float>(center.x + sx * half, y, center.y + sz * half)
+        let end: SIMD3<Float>
+        let targetBlock: Int
+        let targetCorner: (Float, Float)
+        let junctionPoint = SIMD2<Float>(center.x + sx * pitch / 2, center.y + sz * pitch / 2)
+        let arm: Int
+        if crossX {
+            end = SIMD3<Float>(center.x + sx * (pitch - half), y, center.y + sz * half)
+            targetBlock = roads.blockIndex(bx + Int(sx), bz)
+            targetCorner = (-sx, sz)
+            arm = sz > 0 ? 3 : 2          // zebra lies on the arm toward our block row
+        } else {
+            end = SIMD3<Float>(center.x + sx * half, y, center.y + sz * (pitch - half))
+            targetBlock = roads.blockIndex(bx, bz + Int(sz))
+            targetCorner = (sx, -sz)
+            arm = sx > 0 ? 1 : 0
+        }
+        let junction = roads.node(at: junctionPoint)
+        guard junction >= 0, targetBlock >= 0 else { return false }
+
+        pedestrians[i].s = cornerParameter(i, sx: sx, sz: sz)
+        pedestrians[i].crossStart = start
+        pedestrians[i].crossEnd = end
+        pedestrians[i].crossLength = max(simd_distance(start, end), 0.5)
+        pedestrians[i].crossJunction = junction
+        pedestrians[i].crossArm = arm
+        pedestrians[i].crossTargetBlock = targetBlock
+        pedestrians[i].crossTargetS = cornerParameter(i, sx: targetCorner.0, sz: targetCorner.1)
+        pedestrians[i].mode = .waitingToCross
+        pedestrians[i].timer = 0
+        pedestrians[i].pause = 0
+        return true
+    }
+
+    /// No car on, about to reach, or (holding the junction and) about to turn across this zebra.
+    private func crossingIsClear(_ i: Int) -> Bool {
+        let start = pedestrians[i].crossStart, end = pedestrians[i].crossEnd
+        let axis = simd_normalize(end - start)
+        let middle = (start + end) * 0.5
+        let halfSpan = pedestrians[i].crossLength / 2
+        let junction = pedestrians[i].crossJunction
+
+        func blocks(position: SIMD3<Float>, forward: SIMD3<Float>, speed: Float, halfLength: Float,
+                    minimumSpeed: Float) -> Bool {
+            let relative = position - middle
+            // On or right next to the crossing.
+            let alongCrossing = simd_dot(relative, axis)
+            let offCrossing = simd_length(relative - axis * alongCrossing)
+            if abs(alongCrossing) < halfSpan + 1, offCrossing < halfLength + 1.6 { return true }
+            // Heading for it soon.
+            guard speed > minimumSpeed else { return false }
+            let distance = simd_dot(middle - position, forward)
+            guard distance > -halfLength else { return false }
+            let hit = position + forward * distance
+            guard abs(simd_dot(hit - middle, axis)) < halfSpan + 1.5 else { return false }
+            return (distance - halfLength) / speed < 4
+        }
+
+        for j in 0..<CityLifeSystem.trafficPoolSize where cars[j].active {
+            if cars[j].mode == .driving, cars[j].reserved == junction,
+               cars[j].outDirection == pedestrians[i].crossArm { return false }
+            if blocks(position: cars[j].position, forward: cars[j].forward, speed: cars[j].speed,
+                      halfLength: cars[j].halfLength, minimumSpeed: 0.5) { return false }
+        }
+        for k in threats.indices where threats[k].vehicle >= 0 {
+            let threat = threats[k]
+            let speed = simd_length(SIMD2<Float>(threat.velocity.x, threat.velocity.z))
+            if blocks(position: threat.position, forward: threat.forward, speed: speed,
+                      halfLength: threat.halfLength, minimumSpeed: 1) { return false }
+        }
+        return true
+    }
+
+    /// Leaves the zebra count (aborted, knocked down or finished).
+    private func endCrossing(_ i: Int) {
+        guard pedestrians[i].mode == .crossing, pedestrians[i].crossJunction >= 0 else { return }
+        let slot = pedestrians[i].crossJunction * 4 + pedestrians[i].crossArm
+        if crosswalkCounts[slot] > 0 { crosswalkCounts[slot] -= 1 }
+        pedestrians[i].crossJunction = -1
+    }
+
+    // MARK: Loop geometry
+
+    /// Half-size of pedestrian `i`'s loop: each walking direction keeps to its own lane.
+    private func loopHalf(_ i: Int) -> Float {
+        roads.sidewalkPath + (pedestrians[i].direction > 0 ? 0.3 : -0.3)
+    }
+
+    private func loopSegment(_ i: Int) -> Int {
+        let side = 2 * loopHalf(i)
+        var u = pedestrians[i].s.truncatingRemainder(dividingBy: 4 * side)
+        if u < 0 { u += 4 * side }
+        return min(Int(u / side), 3)
+    }
+
+    /// World position on pedestrian `i`'s loop and its direction of travel there.
+    private func loopPosition(_ i: Int) -> (SIMD3<Float>, SIMD3<Float>) {
+        let (local, along) = loopPoint(i)
+        let center = roads.blockCenters[pedestrians[i].block]
+        let facing = SIMD3<Float>(along.x, 0, along.y) * pedestrians[i].direction
+        return (SIMD3<Float>(center.x + local.x, roads.curbHeight, center.y + local.y), facing)
+    }
+
     /// Position on pedestrian `i`'s block loop (relative to the block centre) and the
-    /// loop's direction of travel there. Each walking direction keeps to its own side.
+    /// loop's direction of increasing `s` there. Corners: 0 (-h,-h), 1 (h,-h), 2 (h,h), 3 (-h,h).
     private func loopPoint(_ i: Int) -> (SIMD2<Float>, SIMD2<Float>) {
-        let half = roads.sidewalkPath + (pedestrians[i].direction > 0 ? 0.3 : -0.3)
+        let half = loopHalf(i)
         let side = 2 * half
         let perimeter = 4 * side
         var u = pedestrians[i].s.truncatingRemainder(dividingBy: perimeter)
@@ -556,25 +1245,67 @@ final class CityLifeSystem {
         }
     }
 
+    /// Loop parameter of the corner with signs (sx, sz).
+    private func cornerParameter(_ i: Int, sx: Float, sz: Float) -> Float {
+        let side = 2 * loopHalf(i)
+        switch (sx > 0, sz > 0) {
+        case (false, false): return 0
+        case (true, false): return side
+        case (true, true): return 2 * side
+        case (false, true): return 3 * side
+        }
+    }
+
+    /// Closest point on pedestrian `i`'s current block loop to `p`, and its loop parameter.
+    private func nearestLoopPoint(_ i: Int, to p: SIMD3<Float>) -> (SIMD3<Float>, Float) {
+        let half = loopHalf(i)
+        let side = 2 * half
+        let center = roads.blockCenters[pedestrians[i].block]
+        var local = SIMD2<Float>(min(max(p.x - center.x, -half), half), min(max(p.z - center.y, -half), half))
+        // Inside the loop: push out to the nearest edge.
+        if abs(local.x) < half && abs(local.y) < half {
+            if half - abs(local.x) < half - abs(local.y) {
+                local.x = local.x >= 0 ? half : -half
+            } else {
+                local.y = local.y >= 0 ? half : -half
+            }
+        }
+        let s: Float
+        if abs(local.y + half) < 1e-3 {
+            s = local.x + half                                // segment 0: (a, -h)
+        } else if abs(local.x - half) < 1e-3 {
+            s = side + local.y + half                         // segment 1: (h, a)
+        } else if abs(local.y - half) < 1e-3 {
+            s = 2 * side + (-local.x) + half                  // segment 2: (-a, h)
+        } else {
+            s = 3 * side + (-local.y) + half                  // segment 3: (-h, -a)
+        }
+        return (SIMD3<Float>(center.x + local.x, roads.curbHeight, center.y + local.y), s)
+    }
+
     private func spawnPedestrian(_ i: Int, focus: SIMD3<Float>, cameraForward: SIMD3<Float>,
                                  distance: ClosedRange<Float>, preferHidden: Bool) -> Bool {
         guard !roads.blockCenters.isEmpty else { return false }
+        endCrossing(i)
         for attempt in 0..<16 {
             pedestrians[i].block = Int.random(in: 0..<roads.blockCenters.count, using: &rng)
             pedestrians[i].direction = Bool.random(using: &rng) ? 1 : -1
             pedestrians[i].s = Float.random(in: 0 ..< (8 * roads.sidewalkPath), using: &rng)
-            let (local, along) = loopPoint(i)
-            let center = roads.blockCenters[pedestrians[i].block]
-            let position = SIMD3<Float>(center.x + local.x, roads.curbHeight, center.y + local.y)
+            let (position, facing) = loopPosition(i)
             let offset = position - focus
             let d = simd_length(offset)
             guard distance.contains(d) else { continue }
             if preferHidden && attempt < 12 && simd_dot(offset / max(d, 0.01), cameraForward) > 0.4 { continue }
 
             pedestrians[i].active = true
+            pedestrians[i].mode = .walking
             pedestrians[i].position = position
             pedestrians[i].pause = 0
-            pedestrians[i].yaw = atan2(along.x * pedestrians[i].direction, along.y * pedestrians[i].direction)
+            pedestrians[i].tumble = 0
+            pedestrians[i].velocity = .zero
+            pedestrians[i].onRoad = false
+            pedestrians[i].lastSegment = loopSegment(i)
+            pedestrians[i].yaw = atan2(facing.x, facing.z)
             pedestrians[i].visible = d < pedestrianVisibleRadius
             let root = pedestrianRoots[i]
             root.isHidden = !pedestrians[i].visible
@@ -586,17 +1317,116 @@ final class CityLifeSystem {
     }
 
     private func parkPedestrian(_ i: Int) {
+        endCrossing(i)
         pedestrians[i].active = false
         pedestrians[i].visible = false
+        pedestrians[i].onRoad = false
+        pedestrians[i].mode = .walking
+        pedestrians[i].tumble = 0
         pedestrianRoots[i].isHidden = true
         pedestrianRoots[i].simdPosition = SIMD3<Float>(0, -200, 0)
     }
+
+    // MARK: - Shared
+
+    /// Moving vehicles this frame: the drivable cars, knocked traffic, and (for
+    /// pedestrians) traffic that is still driving.
+    private func gatherThreats(vehicles: VehicleSystem, includeDrivingTraffic: Bool) {
+        threats.removeAll(keepingCapacity: true)
+        for (k, vehicle) in vehicles.vehicles.enumerated() {
+            let size = vehicle.spec.bodySize
+            threats.append(Threat(position: vehicle.worldPosition, forward: vehicle.forwardDirection,
+                                  velocity: vehicle.velocity, halfWidth: size.x / 2, halfLength: size.z / 2,
+                                  vehicle: k, traffic: -1))
+        }
+        for j in 0..<CityLifeSystem.trafficPoolSize where cars[j].active {
+            guard includeDrivingTraffic || cars[j].mode == .knocked else { continue }
+            threats.append(Threat(position: cars[j].position, forward: cars[j].forward, velocity: cars[j].velocity,
+                                  halfWidth: cars[j].halfWidth, halfLength: cars[j].halfLength,
+                                  vehicle: -1, traffic: j))
+        }
+    }
+
+    /// Separating-axis test for two oriented boxes on the ground plane.
+    private static func boxesOverlap(_ a: SIMD3<Float>, _ forwardA: SIMD3<Float>, _ halfWidthA: Float,
+                                     _ halfLengthA: Float, _ b: SIMD3<Float>, _ forwardB: SIMD3<Float>,
+                                     _ halfWidthB: Float, _ halfLengthB: Float, margin: Float) -> Bool {
+        let rightA = RoadNetwork.right(of: forwardA), rightB = RoadNetwork.right(of: forwardB)
+        let delta = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
+        func separated(_ axis: SIMD3<Float>) -> Bool {
+            let ra = halfWidthA * abs(simd_dot(rightA, axis)) + halfLengthA * abs(simd_dot(forwardA, axis))
+            let rb = halfWidthB * abs(simd_dot(rightB, axis)) + halfLengthB * abs(simd_dot(forwardB, axis))
+            return abs(simd_dot(delta, axis)) > ra + rb + margin
+        }
+        return !(separated(forwardA) || separated(rightA) || separated(forwardB) || separated(rightB))
+    }
+
+    /// Which pairs of junction movements (incoming × 4 + outgoing direction) come
+    /// within 2.6 m of each other along their real Bézier curves.
+    private static func buildConflictTable(lane: Float, margin: Float) -> [Bool] {
+        var table = [Bool](repeating: false, count: 256)
+        var paths: [[SIMD3<Float>]] = []
+        for movement in 0..<16 {
+            let incoming = RoadNetwork.direction(movement / 4)
+            let outgoing = RoadNetwork.direction(movement % 4)
+            let curve = junctionCurve(center: .zero, incoming: incoming, outgoing: outgoing, lane: lane, margin: margin)
+            var points: [SIMD3<Float>] = []
+            for k in 0...24 { points.append(bezier(curve.0, curve.1, curve.2, Float(k) / 24)) }
+            paths.append(points)
+        }
+        for a in 0..<16 {
+            for b in 0..<16 where a / 4 != b / 4 {     // same approach = one queue
+                var closest = Float.greatestFiniteMagnitude
+                for p in paths[a] {
+                    for q in paths[b] { closest = min(closest, simd_distance(p, q)) }
+                }
+                table[a * 16 + b] = closest < 2.6
+            }
+        }
+        return table
+    }
+
+    #if DEBUG
+    /// Checks that every lane and junction curve keeps a 2.0 × 4.9 m car off the
+    /// curbs (block slabs). Prints anything that doesn't.
+    private func auditLanes() {
+        var problems = 0
+        for node in 0..<roads.nodeCount {
+            for inIndex in 0..<4 {
+                let from = roads.neighbor(of: node, inIndex ^ 1)
+                guard from >= 0 else { continue }
+                for outIndex in 0..<4 where outIndex != (inIndex ^ 1) {
+                    guard roads.neighbor(of: node, outIndex) >= 0 else { continue }
+                    let curve = CityLifeSystem.junctionCurve(center: roads.position(of: node),
+                                                             incoming: RoadNetwork.direction(inIndex),
+                                                             outgoing: RoadNetwork.direction(outIndex),
+                                                             lane: roads.laneOffset, margin: intersectionMargin)
+                    for k in 0...20 {
+                        let t = Float(k) / 20
+                        let p = CityLifeSystem.bezier(curve.0, curve.1, curve.2, t)
+                        let tangent = 2 * (1 - t) * (curve.1 - curve.0) + 2 * t * (curve.2 - curve.1)
+                        let forward = simd_normalize(tangent)
+                        let right = RoadNetwork.right(of: forward)
+                        let corners: [(Float, Float)] = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+                        for (sx, sz) in corners {
+                            let corner = p + right * sx + forward * (2.45 * sz)
+                            if roads.isOnBlock(SIMD2<Float>(corner.x, corner.z)) { problems += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        if problems > 0 {
+            print("[CityLife] lane audit: \(problems) car-corner samples touch a curb")
+        }
+    }
+    #endif
 
     // MARK: - Minimap
 
     func writeBlips(to feed: MinimapFeed) {
         for i in 0..<CityLifeSystem.trafficPoolSize where cars[i].active {
-            feed.add(cars[i].position, kind: .traffic)
+            feed.add(cars[i].position, heading: cars[i].forward, kind: .traffic)
         }
     }
 
@@ -607,10 +1437,14 @@ final class CityLifeSystem {
         let wheels: [SCNNode?]
         let wheelRadius: Float
         let halfLength: Float
+        let halfWidth: Float
+        let kinematicShape: SCNPhysicsShape
+        let dynamicShape: SCNPhysicsShape
     }
 
     /// A traffic car: clone of a loaded model (shared geometry) on a kinematic body,
-    /// or a simple boxy placeholder if no car models loaded.
+    /// or a simple boxy placeholder if no car models loaded. Also builds the
+    /// dynamic body it switches to when hit.
     private static func makeCar(model: VehicleModelAsset?, paint: UIColor, index: Int) -> BuiltCar {
         let root = SCNNode()
         root.name = "Traffic.\(index)"
@@ -657,17 +1491,49 @@ final class CityLifeSystem {
             }
         }
 
-        // Kinematic: moved by us every frame, solid to the player and their car.
         let box = SCNBox(width: CGFloat(extents.x), height: CGFloat(extents.y), length: CGFloat(extents.z),
                          chamferRadius: 0)
         let shape = SCNPhysicsShape(shapes: [SCNPhysicsShape(geometry: box, options: nil)],
                                     transforms: [NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, bodyLift, 0))])
+
+        // Dynamic (after a hit): rounded hull reaching down to the tyres' contact
+        // patch, so it rests at the right height and slides on its "wheels".
+        let bottom: Float = 0.03
+        let top = bodyLift + extents.y / 2
+        let hullSize = SIMD3<Float>(extents.x, max(top - bottom, 0.4), extents.z)
+        let hull = VehicleController.chassisShape(size: hullSize)
+        let dynamicShape = SCNPhysicsShape(shapes: [hull], transforms: [
+            NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, (top + bottom) / 2, 0))
+        ])
+        root.physicsBody = makeKinematicBody(shape)
+        return BuiltCar(node: root, wheels: wheels, wheelRadius: radius, halfLength: extents.z / 2,
+                        halfWidth: extents.x / 2, kinematicShape: shape, dynamicShape: dynamicShape)
+    }
+
+    /// Driving: moved by us every frame, solid to the player and their car.
+    private static func makeKinematicBody(_ shape: SCNPhysicsShape) -> SCNPhysicsBody {
         let body = SCNPhysicsBody(type: .kinematic, shape: shape)
         body.categoryBitMask = PhysicsCategory.vehicle
         body.collisionBitMask = PhysicsCategory.player | PhysicsCategory.vehicle
         body.contactTestBitMask = 0
-        root.physicsBody = body
-        return BuiltCar(node: root, wheels: wheels, wheelRadius: radius, halfLength: extents.z / 2)
+        body.friction = 0.2
+        body.restitution = 0.3
+        return body
+    }
+
+    /// After a hit: a real rigid body that is shunted, spins and slides to a stop.
+    private static func makeDynamicBody(_ shape: SCNPhysicsShape) -> SCNPhysicsBody {
+        let body = SCNPhysicsBody(type: .dynamic, shape: shape)
+        body.mass = 1300
+        body.friction = 0.6
+        body.restitution = 0.25
+        body.damping = 0.3
+        body.angularDamping = 0.6
+        body.angularVelocityFactor = SCNVector3(x: 0, y: 1, z: 0)     // spins, never flips
+        body.categoryBitMask = PhysicsCategory.vehicle
+        body.collisionBitMask = PhysicsCategory.all
+        body.contactTestBitMask = 0
+        return body
     }
 }
 
@@ -678,6 +1544,7 @@ final class CityLifeSystem {
 /// One shared material, three draw calls per pedestrian.
 enum Mannequin {
     static let hipHeight: Float = 0.9
+    static let height: Float = 1.75
 
     struct Outfit {
         let body: SCNGeometry
@@ -692,6 +1559,20 @@ enum Mannequin {
         material.metalness.contents = NSNumber(value: 0.0)
         return material
     }()
+
+    /// Kinematic capsule (feet at the node origin) moved with the pedestrian every frame.
+    static func makeBody(radius: Float) -> SCNPhysicsBody {
+        let capsule = SCNCapsule(capRadius: CGFloat(radius), height: CGFloat(height))
+        let shape = SCNPhysicsShape(shapes: [SCNPhysicsShape(geometry: capsule, options: nil)],
+                                    transforms: [NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, height / 2, 0))])
+        let body = SCNPhysicsBody(type: .kinematic, shape: shape)
+        body.categoryBitMask = PhysicsCategory.pedestrian
+        body.collisionBitMask = PhysicsCategory.player
+        body.contactTestBitMask = 0
+        body.friction = 0
+        body.restitution = 0
+        return body
+    }
 
     static func makeOutfits() -> [Outfit] {
         // Linear-light colours.

@@ -16,10 +16,13 @@ struct HUDSnapshot: Equatable {
     var memoryMB: Int = 0
     /// Estimated draw calls for the batched city at full detail (0 if no city loaded).
     var cityDrawCalls: Int = 0
+    /// Draw calls actually submitted this frame for visible city chunks and LOD entities.
+    var visibleDrawCalls: Int = 0
     /// LOD entities currently at high / mid / far detail.
     var lodHigh: Int = 0
     var lodMid: Int = 0
     var lodFar: Int = 0
+    /// Chunks, LOD entities and pedestrians hidden by distance / frustum culling.
     var lodCulled: Int = 0
     /// Game clock, "HH:MM".
     var clock: String = ""

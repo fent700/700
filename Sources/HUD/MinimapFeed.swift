@@ -16,6 +16,9 @@ final class MinimapFeed: @unchecked Sendable {
     struct Blip {
         var x: Float = 0
         var z: Float = 0
+        /// Unit heading (world x, z); drawn as the blip's orientation.
+        var hx: Float = 0
+        var hz: Float = 1
         var kind: BlipKind = .traffic
     }
 
@@ -62,10 +65,11 @@ final class MinimapFeed: @unchecked Sendable {
         lock.unlock()
     }
 
-    func add(_ position: SIMD3<Float>, kind: BlipKind) {
+    func add(_ position: SIMD3<Float>, heading: SIMD3<Float> = SIMD3<Float>(0, 0, 1), kind: BlipKind) {
+        let h = MinimapFeed.flat(heading, fallback: SIMD2<Float>(0, 1))
         lock.lock()
         if blipCount < MinimapFeed.capacity {
-            blips[blipCount] = Blip(x: position.x, z: position.z, kind: kind)
+            blips[blipCount] = Blip(x: position.x, z: position.z, hx: h.x, hz: h.y, kind: kind)
             blipCount += 1
         }
         lock.unlock()

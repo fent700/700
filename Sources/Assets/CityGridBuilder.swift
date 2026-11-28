@@ -9,20 +9,68 @@ struct KitPrototype {
     let size: SIMD3<Float>
 }
 
-/// Static content and colliders for one square chunk of the world before batching.
-private final class CityChunk {
-    let content = SCNNode()
-    let builder = MeshBuilder()
+/// Collision shapes for one physics body, gathered before the body is built.
+private struct ColliderSet {
     var shapes: [SCNPhysicsShape] = []
     var transforms: [NSValue] = []
 
-    func addCollider(size: SIMD3<Float>, center: SIMD3<Float>, yaw: Float = 0) {
+    var isEmpty: Bool { shapes.isEmpty }
+
+    mutating func addBox(size: SIMD3<Float>, center: SIMD3<Float>, yaw: Float = 0) {
         guard size.x > 0.01, size.y > 0.01, size.z > 0.01 else { return }
         let box = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y), length: CGFloat(size.z), chamferRadius: 0)
         shapes.append(SCNPhysicsShape(geometry: box, options: nil))
         var matrix = Transform3D.rotationY(yaw)
         matrix.columns.3 = SIMD4<Float>(center.x, center.y, center.z, 1)
         transforms.append(NSValue(scnMatrix4: SCNMatrix4(matrix)))
+    }
+
+    /// Upright cylinder standing on `base` (poles and trunks: round, so glancing hits slide off).
+    mutating func addCylinder(radius: Float, height: Float, base: SIMD3<Float>) {
+        guard radius > 0.01, height > 0.01 else { return }
+        let cylinder = SCNCylinder(radius: CGFloat(radius), height: CGFloat(height))
+        shapes.append(SCNPhysicsShape(geometry: cylinder, options: nil))
+        transforms.append(NSValue(scnMatrix4: SCNMatrix4MakeTranslation(base.x, base.y + height / 2, base.z)))
+    }
+
+    mutating func addSphere(radius: Float, center: SIMD3<Float>) {
+        guard radius > 0.05 else { return }
+        shapes.append(SCNPhysicsShape(geometry: SCNSphere(radius: CGFloat(radius)), options: nil))
+        transforms.append(NSValue(scnMatrix4: SCNMatrix4MakeTranslation(center.x, center.y, center.z)))
+    }
+
+    func makeNode(name: String, friction: CGFloat, restitution: CGFloat, category: Int, collision: Int) -> SCNNode? {
+        guard !shapes.isEmpty else { return nil }
+        let body = SCNPhysicsBody(type: .static, shape: SCNPhysicsShape(shapes: shapes, transforms: transforms))
+        body.friction = friction
+        body.restitution = restitution
+        body.categoryBitMask = category
+        body.collisionBitMask = collision
+        body.contactTestBitMask = 0
+        let node = SCNNode()
+        node.name = name
+        node.physicsBody = body
+        return node
+    }
+}
+
+/// Static content and colliders for one square chunk of the world before batching.
+private final class CityChunk {
+    let content = SCNNode()
+    /// Everything that stands up (buildings, palms, shrubs, lamps, props): casts shadows.
+    let builder = MeshBuilder()
+    /// Flat ground (asphalt, road paint, sidewalk slabs, grass, sand, water): receives
+    /// shadows but is left out of the shadow passes entirely.
+    let ground = MeshBuilder()
+    /// Buildings, slabs, walls.
+    var structures = ColliderSet()
+    /// Palm trunks and lamp posts (cylinders, bouncier).
+    var poles = ColliderSet()
+    /// Camera-only volumes: shrubs and palm crowns.
+    var blockers = ColliderSet()
+
+    func addCollider(size: SIMD3<Float>, center: SIMD3<Float>, yaw: Float = 0) {
+        structures.addBox(size: size, center: center, yaw: yaw)
     }
 }
 
@@ -38,11 +86,15 @@ private struct ChunkKey: Hashable {
 /// - ring 1: one landmark per block (Build_A_City pieces)
 /// - ring 2: downtown, 2×2 lots of tall kit buildings and generated towers
 /// - ring 3+: pastel art-deco low-rise in 3×3 lots, with four palm parks
-/// - every block: sidewalks, street palms, shrubs, street lamps
+/// - every block: sidewalk with a planter strip along the curb (palms in tree
+///   pits, shrub beds between them, lamps on the corners); see `RoadNetwork`
 /// - roads: dashed centre lines and zebra crossings
 /// - east: Ocean Drive, boardwalk, beach, umbrellas, lifeguard towers, ocean
 /// - west: industrial yard with container stacks and warehouses
-/// - north/south: palm boulevards and parking lots
+/// - north/south: palm boulevards on raised grass verges, parking lots
+///
+/// Vegetation only goes where `VegetationZones` allows it (grass parcels,
+/// planter beds, tree pits, sand for palms).
 final class CityGridBuilder {
     private let spec: CityAssetSpec
     private let palette: MaterialPalette
@@ -58,10 +110,17 @@ final class CityGridBuilder {
     private var chunkOrder: [ChunkKey] = []
     private var heroNodes: [SCNNode] = []
     private var landmarkCursor = 0
+    private var zones = VegetationZones()
 
     private let half = GameConfig.worldSize / 2
     private var pitch: Float { spec.blockSize + spec.roadWidth }
     private var curb: Float { spec.sidewalkHeight }
+    private var halfBlock: Float { spec.blockSize / 2 }
+    /// Pedestrian loop (half-size), centre of the walking zone.
+    private var walkLine: Float { halfBlock - 2.05 }
+    /// Centre line of the planter strip along the curb.
+    private var stripLine: Float { halfBlock - 0.65 }
+    private let stripWidth: Float = 0.8
     /// Outer edge of the outermost blocks.
     private var cityEdge: Float { Float(spec.gridRadius) * pitch + spec.blockSize / 2 }
     /// Centre lines of every road, including the perimeter roads.
@@ -93,6 +152,7 @@ final class CityGridBuilder {
     // MARK: - Build
 
     func build() -> CityAsset {
+        excludeRoads()
         layGround()
         for blockX in -spec.gridRadius...spec.gridRadius {
             for blockZ in -spec.gridRadius...spec.gridRadius {
@@ -103,6 +163,9 @@ final class CityGridBuilder {
         if spec.beach { buildBeach() }
         if spec.industrialYard { buildIndustrialYard() }
         buildOuterBoulevards()
+        #if DEBUG
+        print("[City] vegetation: \(zones.accepted) placed, \(zones.rejected) rejected by spawn zones")
+        #endif
         return finish()
     }
 
@@ -125,48 +188,89 @@ final class CityGridBuilder {
         var drawCalls = 0
         var triangles = 0
         var lods: [ChunkLOD] = []
-        let render = RenderSettings.current
         for key in chunkOrder {
             guard let chunk = chunks[key] else { continue }
             let name = "CityChunk_\(key.x)_\(key.z)"
+            let root = SCNNode()
+            root.name = name
+            var bindings: [(node: SCNNode, set: LODGeometrySet)] = []
+            var bounds = AxisBounds()
+
+            // Standing geometry: merged by material, casts shadows.
             if let procedural = chunk.builder.makeNode(name: "\(name).procedural") {
                 chunk.content.addChildNode(procedural)
             }
-            let batched = StaticBatcher.batch(chunk.content, name: name)
-            nodes.append(batched.node)
-            drawCalls += batched.drawCalls
-            triangles += batched.triangles
-
-            if let lodMaterials, let geometryNode = batched.geometryNode, let high = geometryNode.geometry {
-                // Mid: ~35 cm clusters with lighter materials. Far: ~1.6 m clusters,
-                // texture-free vertex colours (no normal / clear-coat / roughness sampling).
-                let mid = batched.soup.simplified(cellSize: render.cityMidCell)
-                    .makeGeometry(materialMap: { lodMaterials.mid(for: $0) })
-                let far = batched.soup.simplified(cellSize: render.cityFarCell)
-                    .makeVertexColorGeometry(matte: lodMaterials.farMatte, glossy: lodMaterials.farGlossy,
-                                             shading: { lodMaterials.farShading(for: $0) })
-                let set = LODGeometrySet(high: high, mid: mid, far: far, hideWhenFar: false)
-                lods.append(ChunkLOD(node: geometryNode, set: set, bounds: batched.soup.bounds()))
+            if !chunk.content.childNodes.isEmpty {
+                let batched = StaticBatcher.batch(chunk.content, name: "\(name).casters")
+                root.addChildNode(batched.node)
+                drawCalls += batched.drawCalls
+                triangles += batched.triangles
+                bounds.formUnion(batched.soup.bounds())
+                if let lodMaterials, let geometryNode = batched.geometryNode, let high = geometryNode.geometry {
+                    bindings.append((geometryNode, makeLODSet(high: high, soup: batched.soup, materials: lodMaterials)))
+                }
             }
 
-            guard !chunk.shapes.isEmpty else { continue }
-            let body = SCNPhysicsBody(type: .static,
-                                      shape: SCNPhysicsShape(shapes: chunk.shapes, transforms: chunk.transforms))
-            body.friction = 0.6
-            body.restitution = 0.1
-            body.categoryBitMask = PhysicsCategory.world
-            body.collisionBitMask = PhysicsCategory.all
-            let collider = SCNNode()
-            collider.name = "\(name).collider"
-            collider.physicsBody = body
-            colliders.append(collider)
+            // Flat ground: already one element per material; never drawn into shadow maps.
+            if let groundNode = chunk.ground.makeNode(name: "\(name).ground"), let high = groundNode.geometry {
+                groundNode.castsShadow = false
+                root.addChildNode(groundNode)
+                drawCalls += high.elements.count
+                let soup = TriangleSoup()
+                _ = soup.append(high, transform: matrix_identity_float4x4)
+                triangles += soup.triangleCount
+                bounds.formUnion(soup.bounds())
+                if let lodMaterials {
+                    bindings.append((groundNode, makeLODSet(high: high, soup: soup, materials: lodMaterials)))
+                }
+            }
+
+            nodes.append(root)
+            if !bounds.isEmpty {
+                lods.append(ChunkLOD(root: root, bindings: bindings, bounds: bounds))
+            }
+
+            if let node = chunk.structures.makeNode(name: "\(name).structures", friction: 0.5, restitution: 0.3,
+                                                    category: PhysicsCategory.world,
+                                                    collision: PhysicsCategory.all) {
+                colliders.append(node)
+            }
+            if let node = chunk.poles.makeNode(name: "\(name).poles", friction: 0.3, restitution: 0.45,
+                                               category: PhysicsCategory.world, collision: PhysicsCategory.all) {
+                colliders.append(node)
+            }
+            if let node = chunk.blockers.makeNode(name: "\(name).cameraBlockers", friction: 0, restitution: 0,
+                                                  category: PhysicsCategory.cameraBlocker, collision: 0) {
+                colliders.append(node)
+            }
         }
         return CityAsset(chunks: nodes, colliders: colliders, heroNodes: heroNodes, ocean: makeOcean(),
                          water: palette.water, drawCallEstimate: drawCalls + heroNodes.count * 3,
                          triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork())
     }
 
+    /// Mid: ~35 cm clusters with lighter materials. Far: ~1.6 m clusters,
+    /// texture-free vertex colours (no normal / clear-coat / roughness sampling).
+    private func makeLODSet(high: SCNGeometry, soup: TriangleSoup, materials: LODMaterials) -> LODGeometrySet {
+        let render = RenderSettings.current
+        let mid = soup.simplified(cellSize: render.cityMidCell)
+            .makeGeometry(materialMap: { materials.mid(for: $0) })
+        let far = soup.simplified(cellSize: render.cityFarCell)
+            .makeVertexColorGeometry(matte: materials.farMatte, glossy: materials.farGlossy,
+                                     shading: { materials.farShading(for: $0) })
+        return LODGeometrySet(high: high, mid: mid, far: far, hideWhenFar: false)
+    }
+
     // MARK: - Ground & roads
+
+    /// No vegetation on any road, with a 10 cm margin each side.
+    private func excludeRoads() {
+        let reach = cityEdge + spec.roadWidth
+        for line in roadLines {
+            zones.addExclusion(center: SIMD3<Float>(line, 0, 0), size: SIMD2<Float>(spec.roadWidth + 0.2, 2 * reach))
+            zones.addExclusion(center: SIMD3<Float>(0, 0, line), size: SIMD2<Float>(2 * reach, spec.roadWidth + 0.2))
+        }
+    }
 
     private func layGround() {
         let tile: Float = 40
@@ -177,8 +281,8 @@ final class CityGridBuilder {
             while z < half - 0.01 {
                 let z1 = min(z + tile, half)
                 let center = SIMD3<Float>((x + x1) / 2, 0, (z + z1) / 2)
-                chunk(at: center).builder.addFlatRect(center: center, width: x1 - x, length: z1 - z,
-                                                      material: palette.asphalt)
+                chunk(at: center).ground.addFlatRect(center: center, width: x1 - x, length: z1 - z,
+                                                     material: palette.asphalt)
                 z = z1
             }
             x = x1
@@ -202,29 +306,37 @@ final class CityGridBuilder {
                 let mid = t + 1.5
                 if !nearCrossing(mid) {
                     let alongZ = SIMD3<Float>(line, y, mid)
-                    chunk(at: alongZ).builder.addFlatRect(center: alongZ, width: 0.18, length: 3,
-                                                          material: palette.paintYellow)
                     let alongX = SIMD3<Float>(mid, y, line)
-                    chunk(at: alongX).builder.addFlatRect(center: alongX, width: 3, length: 0.18,
-                                                          material: palette.paintYellow)
+                    let a = chunk(at: alongZ).ground, b = chunk(at: alongX).ground
+                    a.withAtlasUV(palette.paintYellowUV) {
+                        a.addFlatRect(center: alongZ, width: 0.18, length: 3, material: palette.paint)
+                    }
+                    b.withAtlasUV(palette.paintYellowUV) {
+                        b.addFlatRect(center: alongX, width: 3, length: 0.18, material: palette.paint)
+                    }
                 }
                 t += 6
             }
         }
 
         // Zebra crossings on every approach to every intersection.
+        let offset = halfRoad + 1.6
         for lx in lines {
             for lz in lines {
                 for direction: Float in [-1, 1] {
-                    let offset = halfRoad + 1.6
                     for stripe in 0..<9 {
                         let across = -halfRoad + 0.6 + Float(stripe) * ((spec.roadWidth - 1.2) / 8)
                         // Road running along z (at x = lx), crossing just north/south of the junction.
                         let a = SIMD3<Float>(lx + across, y, lz + direction * offset)
-                        chunk(at: a).builder.addFlatRect(center: a, width: 0.5, length: 2.4, material: palette.paintWhite)
                         // Road running along x (at z = lz).
                         let b = SIMD3<Float>(lx + direction * offset, y, lz + across)
-                        chunk(at: b).builder.addFlatRect(center: b, width: 2.4, length: 0.5, material: palette.paintWhite)
+                        let ga = chunk(at: a).ground, gb = chunk(at: b).ground
+                        ga.withAtlasUV(palette.paintWhiteUV) {
+                            ga.addFlatRect(center: a, width: 0.5, length: 2.4, material: palette.paint)
+                        }
+                        gb.withAtlasUV(palette.paintWhiteUV) {
+                            gb.addFlatRect(center: b, width: 2.4, length: 0.5, material: palette.paint)
+                        }
                     }
                 }
             }
@@ -236,6 +348,7 @@ final class CityGridBuilder {
     private func buildBlock(_ blockX: Int, _ blockZ: Int) {
         let center = SIMD3<Float>(Float(blockX) * pitch, 0, Float(blockZ) * pitch)
         let ring = max(abs(blockX), abs(blockZ))
+        excludeWalkways(around: center)
 
         if ring == 0 {
             buildPlaza(center)
@@ -244,9 +357,9 @@ final class CityGridBuilder {
         let isPark = ring == spec.gridRadius && (blockX == 0 || blockZ == 0)
         let chunk = self.chunk(at: center)
 
-        // Raised sidewalk / park slab.
-        chunk.builder.addBox(base: center, size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
-                             side: palette.sidewalk, top: isPark ? palette.grass : palette.sidewalk)
+        // Raised sidewalk slab (parks get their lawn on top, inside the sidewalk ring).
+        chunk.ground.addBox(base: center, size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
+                            side: palette.sidewalk, top: palette.sidewalk)
         chunk.addCollider(size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
                           center: center + SIMD3<Float>(0, curb / 2, 0))
 
@@ -260,6 +373,23 @@ final class CityGridBuilder {
             fillLots(center: center, perSide: downtown ? 2 : 3, downtown: downtown)
         }
         dressStreetEdges(center, lush: !isPark && ring >= 3)
+    }
+
+    /// The pedestrian walking lanes round the block and the corner landings
+    /// where people step off to cross: always clear of plants.
+    private func excludeWalkways(around center: SIMD3<Float>) {
+        let sides: [SIMD3<Float>] = [SIMD3<Float>(1, 0, 0), SIMD3<Float>(-1, 0, 0),
+                                     SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, -1)]
+        for outward in sides {
+            let along = abs(outward.x) > 0.5 ? SIMD2<Float>(1.5, spec.blockSize) : SIMD2<Float>(spec.blockSize, 1.5)
+            zones.addExclusion(center: center + outward * walkLine, size: along)
+        }
+        let corner = halfBlock - 1.35
+        for sx: Float in [-1, 1] {
+            for sz: Float in [-1, 1] {
+                zones.addExclusion(center: center + SIMD3<Float>(sx * corner, 0, sz * corner), size: SIMD2<Float>(3, 3))
+            }
+        }
     }
 
     private func fillLots(center: SIMD3<Float>, perSide: Int, downtown: Bool) {
@@ -327,8 +457,10 @@ final class CityGridBuilder {
             let top = prototype.size.y * scale
             let width = min(prototype.size.x, prototype.size.z) * scale * 0.6
             let sign = position + rotate(SIMD3<Float>(0, top, 0), yaw)
-            chunk(at: position).builder.addBox(base: sign, size: SIMD3<Float>(width, 1.2, 0.25), yaw: yaw,
-                                               side: randomNeon())
+            let builder = chunk(at: position).builder
+            builder.withAtlasUV(randomNeonUV()) {
+                builder.addBox(base: sign, size: SIMD3<Float>(width, 1.2, 0.25), yaw: yaw, side: palette.emissive)
+            }
         }
     }
 
@@ -397,12 +529,15 @@ final class CityGridBuilder {
         // Neon strip across the street-facing front, just under the parapet.
         if Float.random(in: 0...1, using: &rng) < 0.7 {
             let front = base + rotate(SIMD3<Float>(0, bodyHeight - 1.1, d / 2 + 0.08), yaw)
-            builder.addBox(base: front, size: SIMD3<Float>(w * 0.75, 0.35, 0.12), yaw: yaw, side: randomNeon())
+            builder.withAtlasUV(randomNeonUV()) {
+                builder.addBox(base: front, size: SIMD3<Float>(w * 0.75, 0.35, 0.12), yaw: yaw, side: palette.emissive)
+            }
         }
         // Ground-floor awning.
         let awning = base + rotate(SIMD3<Float>(0, 3.0, d / 2 + 0.6), yaw)
-        builder.addBox(base: awning, size: SIMD3<Float>(w * 0.6, 0.15, 1.2), yaw: yaw,
-                       side: palette.umbrellas[Int.random(in: 0..<palette.umbrellas.count, using: &rng)])
+        builder.withAtlasUV(randomAwningUV()) {
+            builder.addBox(base: awning, size: SIMD3<Float>(w * 0.6, 0.15, 1.2), yaw: yaw, side: palette.awnings)
+        }
 
         chunk(at: base).addCollider(size: SIMD3<Float>(w, bodyHeight, d),
                                     center: base + SIMD3<Float>(0, bodyHeight / 2, 0), yaw: yaw)
@@ -427,8 +562,10 @@ final class CityGridBuilder {
                         radii: [0.25, 0.08], sides: 5, material: palette.lampPost)
         if Float.random(in: 0...1, using: &rng) < 0.6 {
             // Neon crown band.
-            builder.addBox(base: base + SIMD3<Float>(0, 6.4 + height - 0.8, 0),
-                           size: SIMD3<Float>(w + 0.1, 0.3, d + 0.1), yaw: yaw, side: randomNeon())
+            builder.withAtlasUV(randomNeonUV()) {
+                builder.addBox(base: base + SIMD3<Float>(0, 6.4 + height - 0.8, 0),
+                               size: SIMD3<Float>(w + 0.1, 0.3, d + 0.1), yaw: yaw, side: palette.emissive)
+            }
         }
         chunk(at: base).addCollider(size: SIMD3<Float>(footprint * 0.98, 6.4 + height, footprint * 0.98),
                                     center: base + SIMD3<Float>(0, (6.4 + height) / 2, 0), yaw: yaw)
@@ -454,8 +591,8 @@ final class CityGridBuilder {
     private func buildPlaza(_ center: SIMD3<Float>) {
         let chunk = self.chunk(at: center)
         let builder = chunk.builder
-        builder.addBox(base: center, size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
-                       side: palette.sidewalk, top: palette.plaza)
+        chunk.ground.addBox(base: center, size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
+                            side: palette.sidewalk, top: palette.plaza)
         chunk.addCollider(size: SIMD3<Float>(spec.blockSize, curb, spec.blockSize),
                           center: center + SIMD3<Float>(0, curb / 2, 0))
 
@@ -467,8 +604,12 @@ final class CityGridBuilder {
                         material: palette.trim, inward: true)
         builder.addAnnulus(center: floor + SIMD3<Float>(0, 0.6, 0), inner: 5.1, outer: 5.5, sides: 28,
                            material: palette.trim)
-        builder.addDisk(center: floor + SIMD3<Float>(0, 0.42, 0), radius: 5.1, sides: 28, material: palette.water)
+        chunk.ground.addDisk(center: floor + SIMD3<Float>(0, 0.42, 0), radius: 5.1, sides: 28, material: palette.water)
         chunk.addCollider(size: SIMD3<Float>(7.6, 0.6, 7.6), center: floor + SIMD3<Float>(0, 0.3, 0), yaw: Float.pi / 4)
+
+        // Paved plaza: hero palms stand in tree grates; nothing grows round the fountain.
+        zones.addParcel(center: floor, size: SIMD2<Float>(23, 23), palms: true, shrubs: false)
+        zones.addExclusion(center: floor, size: SIMD2<Float>(12, 12))
 
         // Hero palms in a ring, benches facing the fountain.
         for k in 0..<8 {
@@ -480,78 +621,139 @@ final class CityGridBuilder {
             builder.addBox(base: bench, size: SIMD3<Float>(2.2, 0.45, 0.6), yaw: -benchAngle + Float.pi / 2,
                            side: palette.wood)
         }
-        // Corner planters.
+        // Corner planters, inside the pedestrian loop so nobody walks through them.
         for sx: Float in [-1, 1] {
             for sz: Float in [-1, 1] {
-                let planter = floor + SIMD3<Float>(sx * 12.5, 0, sz * 12.5)
-                builder.addBox(base: planter, size: SIMD3<Float>(2.6, 0.6, 2.6), side: palette.trim, top: palette.grass)
-                addShrub(at: planter + SIMD3<Float>(0, 0.6, 0), radius: 1.0, flowering: true)
+                let planter = floor + SIMD3<Float>(sx * 10, 0, sz * 10)
+                builder.withAtlasUV(palette.foliageUV(.mulch, shade: 0.45)) {
+                    builder.addBox(base: planter, size: SIMD3<Float>(2.6, 0.6, 2.6), side: palette.trim,
+                                   top: palette.foliage)
+                }
                 chunk.addCollider(size: SIMD3<Float>(2.6, 0.6, 2.6), center: planter + SIMD3<Float>(0, 0.3, 0))
+                zones.addParcel(center: planter, size: SIMD2<Float>(2.4, 2.4), palms: false, shrubs: true)
+                addShrub(at: planter + SIMD3<Float>(0, 0.6, 0), radius: 1.0, flowering: true)
             }
         }
         dressStreetEdges(center, lush: false)
     }
 
     private func buildPark(_ center: SIMD3<Float>) {
-        let builder = chunk(at: center).builder
-        let floor = center + SIMD3<Float>(0, curb + 0.01, 0)
-        builder.addFlatRect(center: floor, width: 3, length: spec.blockSize - 2, material: palette.plaza)
-        builder.addFlatRect(center: floor + SIMD3<Float>(0, 0.002, 0), width: spec.blockSize - 2, length: 3,
-                            material: palette.plaza)
-        let span = spec.blockSize / 2 - 2.5
-        for _ in 0..<12 {
-            var p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0, Float.random(in: -span...span, using: &rng))
-            if abs(p.x) < 2.5 { p.x += p.x < 0 ? -2.5 : 2.5 }
-            if abs(p.z) < 2.5 { p.z += p.z < 0 ? -2.5 : 2.5 }
-            addPalm(at: floor + p, height: Float.random(in: 7...12, using: &rng), hero: false)
-        }
-        for _ in 0..<26 {
-            var p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0, Float.random(in: -span...span, using: &rng))
-            if abs(p.x) < 2.2 { p.x += p.x < 0 ? -2.2 : 2.2 }
-            if abs(p.z) < 2.2 { p.z += p.z < 0 ? -2.2 : 2.2 }
-            addShrub(at: floor + p, radius: Float.random(in: 0.6...1.4, using: &rng),
-                     flowering: Float.random(in: 0...1, using: &rng) < 0.3)
-        }
+        let chunk = self.chunk(at: center)
+        let floor = center + SIMD3<Float>(0, curb, 0)
+        let inner = spec.blockSize - 2 * spec.sidewalkWidth
+        // Lawn inside the sidewalk ring, crossed by two paths.
+        chunk.ground.addBox(base: floor, size: SIMD3<Float>(inner, 0.04, inner), side: palette.sidewalk, top: palette.grass)
+        chunk.ground.addFlatRect(center: floor + SIMD3<Float>(0, 0.045, 0), width: 3, length: inner,
+                                 material: palette.plaza)
+        chunk.ground.addFlatRect(center: floor + SIMD3<Float>(0, 0.047, 0), width: inner, length: 3,
+                                 material: palette.plaza)
+        zones.addParcel(center: floor, size: SIMD2<Float>(inner - 0.6, inner - 0.6), palms: true, shrubs: true)
+        zones.addExclusion(center: floor, size: SIMD2<Float>(3.6, inner))
+        zones.addExclusion(center: floor, size: SIMD2<Float>(inner, 3.6))
+
+        var benches: [(SIMD3<Float>, Float)] = []
         for k in 0..<4 {
             let angle = Float(k) * Float.pi / 2
             let bench = floor + SIMD3<Float>(cos(angle), 0, sin(angle)) * 6 + SIMD3<Float>(-sin(angle), 0, cos(angle)) * 2.2
-            builder.addBox(base: bench, size: SIMD3<Float>(2.2, 0.45, 0.6), yaw: -angle, side: palette.wood)
+            benches.append((bench, -angle))
+            zones.addExclusion(center: bench, size: SIMD2<Float>(2.8, 2.8))
+        }
+
+        let span = inner / 2 - 1.0
+        let lawn = floor + SIMD3<Float>(0, 0.04, 0)
+        for _ in 0..<12 {
+            for _ in 0..<3 {     // a few tries: the zones reject spots on the paths
+                let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0,
+                                     Float.random(in: -span...span, using: &rng))
+                if addPalm(at: lawn + p, height: Float.random(in: 7...12, using: &rng), hero: false) { break }
+            }
+        }
+        for _ in 0..<26 {
+            for _ in 0..<3 {
+                let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0,
+                                     Float.random(in: -span...span, using: &rng))
+                if addShrub(at: lawn + p, radius: Float.random(in: 0.6...1.3, using: &rng),
+                            flowering: Float.random(in: 0...1, using: &rng) < 0.3) { break }
+            }
+        }
+        for (bench, yaw) in benches {
+            chunk.builder.addBox(base: bench, size: SIMD3<Float>(2.2, 0.45, 0.6), yaw: yaw, side: palette.wood)
         }
     }
 
     // MARK: - Street dressing
 
-    /// Palms (and shrubs) along all four sidewalk edges, street lamps on the corners.
+    /// The planter strip along all four curbs: palms in tree pits, shrub beds
+    /// between them (stopping short of the corners, where people cross), and
+    /// street lamps on the corners.
     private func dressStreetEdges(_ center: SIMD3<Float>, lush: Bool) {
-        let halfBlock = spec.blockSize / 2
-        let inset: Float = 1.4
         let floor = center + SIMD3<Float>(0, curb, 0)
+        let end = halfBlock - 3.6
+        let pit: Float = 0.75
+        let count = max(Int((2 * end) / spec.palmSpacing) + 1, 1)
+        var palmSpots: [Float] = []
+        for k in 0..<count { palmSpots.append((Float(k) - Float(count - 1) / 2) * spec.palmSpacing) }
         let sides: [(SIMD3<Float>, SIMD3<Float>)] = [
             (SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 0, 1)), (SIMD3<Float>(-1, 0, 0), SIMD3<Float>(0, 0, 1)),
             (SIMD3<Float>(0, 0, 1), SIMD3<Float>(1, 0, 0)), (SIMD3<Float>(0, 0, -1), SIMD3<Float>(1, 0, 0))
         ]
+        let builder = chunk(at: center).builder
+        let mulch = palette.foliageUV(.mulch, shade: 0.5)
         for (outward, along) in sides {
-            var t = -halfBlock + 4
-            while t <= halfBlock - 4 {
-                let position = floor + outward * (halfBlock - inset) + along * t
-                addPalm(at: position, height: Float.random(in: 7...11, using: &rng), hero: false)
-                if lush || Float.random(in: 0...1, using: &rng) < 0.35 {
-                    addShrub(at: position + along * (spec.palmSpacing / 2) + outward * -0.6,
-                             radius: Float.random(in: 0.5...0.9, using: &rng),
-                             flowering: Float.random(in: 0...1, using: &rng) < 0.35)
+            let alongX = abs(along.x) > 0.5
+            let yaw: Float = alongX ? 0 : Float.pi / 2
+            func footprint(_ length: Float) -> SIMD2<Float> {
+                alongX ? SIMD2<Float>(length, stripWidth) : SIMD2<Float>(stripWidth, length)
+            }
+            let line = floor + outward * stripLine
+
+            for t in palmSpots {
+                let spot = line + along * t
+                zones.addParcel(center: spot, size: footprint(2 * pit), palms: true, shrubs: false)
+                addPalm(at: spot, height: Float.random(in: 7...11, using: &rng), hero: false)
+            }
+
+            // Beds between the tree pits.
+            var edges: [Float] = [-end]
+            for t in palmSpots {
+                edges.append(t - pit)
+                edges.append(t + pit)
+            }
+            edges.append(end)
+            var k = 0
+            while k + 1 < edges.count {
+                let a = edges[k], b = edges[k + 1]
+                k += 2
+                let length = b - a
+                guard length > 0.9 else { continue }
+                let bed = line + along * ((a + b) / 2)
+                builder.withAtlasUV(mulch) {
+                    builder.addBox(base: bed, size: SIMD3<Float>(length, 0.12, stripWidth), yaw: yaw,
+                                   side: palette.trim, top: palette.foliage)
                 }
-                t += spec.palmSpacing
+                zones.addParcel(center: bed, size: footprint(length), palms: false, shrubs: true)
+                let slots = max(Int(length / 1.6), 1)
+                for slot in 0..<slots {
+                    guard lush || Float.random(in: 0...1, using: &rng) < 0.5 else { continue }
+                    let t = a + (Float(slot) + 0.5) * (length / Float(slots)) + Float.random(in: -0.2...0.2, using: &rng)
+                    addShrub(at: line + along * t + SIMD3<Float>(0, 0.12, 0),
+                             radius: Float.random(in: 0.3...0.38, using: &rng),
+                             flowering: Float.random(in: 0...1, using: &rng) < 0.3)
+                }
             }
         }
         for sx: Float in [-1, 1] {
             for sz: Float in [-1, 1] {
-                addStreetLamp(at: floor + SIMD3<Float>(sx * (halfBlock - 0.8), 0, sz * (halfBlock - 0.8)),
-                              facing: SIMD3<Float>(sx, 0, 0))
+                addStreetLamp(at: floor + SIMD3<Float>(sx * stripLine, 0, sz * stripLine), facing: SIMD3<Float>(sx, 0, 0))
             }
         }
     }
 
-    private func addPalm(at position: SIMD3<Float>, height: Float, hero: Bool) {
+    /// Places a palm if the zones allow it. Trunks get a cylinder collider to
+    /// full height (cars glance off; the camera pulls in), crowns a camera blocker.
+    @discardableResult
+    private func addPalm(at position: SIMD3<Float>, height: Float, hero: Bool) -> Bool {
+        guard zones.allows(.palm, at: position, radius: 0.3) else { return false }
         let chunk = self.chunk(at: position)
         if hero, let heroPalm {
             let palm = heroPalm.clone()
@@ -562,12 +764,27 @@ final class CityGridBuilder {
         } else {
             chunk.builder.addPalm(base: position, height: height, trunk: palette.bark, frond: palette.frond, using: &rng)
         }
-        chunk.addCollider(size: SIMD3<Float>(0.5, min(height, 4), 0.5), center: position + SIMD3<Float>(0, min(height, 4) / 2, 0))
+        chunk.poles.addCylinder(radius: 0.22, height: height * 0.92, base: position)
+        chunk.blockers.addSphere(radius: height * 0.28, center: position + SIMD3<Float>(0, height * 0.92, 0))
+        return true
     }
 
-    private func addShrub(at position: SIMD3<Float>, radius: Float, flowering: Bool) {
-        let index = flowering ? palette.shrubs.count - 1 : Int.random(in: 0..<(palette.shrubs.count - 1), using: &rng)
-        chunk(at: position).builder.addShrub(base: position, radius: radius, material: palette.shrubs[index], using: &rng)
+    /// Places a layered foliage cluster if the zones allow its whole footprint.
+    @discardableResult
+    private func addShrub(at position: SIMD3<Float>, radius: Float, flowering: Bool) -> Bool {
+        guard zones.allows(.shrub, at: position, radius: radius * 0.9) else { return false }
+        let greens = MaterialPalette.FoliageRow.greens.map { $0.rawValue }
+        var flowers: Int?
+        if flowering {
+            let flower: MaterialPalette.FoliageRow = Float.random(in: 0...1, using: &rng) < 0.75 ? .bougainvillea : .hibiscus
+            flowers = flower.rawValue
+        }
+        let chunk = self.chunk(at: position)
+        let bounds = chunk.builder.addFoliageCluster(base: position, radius: radius, material: palette.foliage,
+                                                     atlas: palette.foliageAtlas, greens: greens, flowers: flowers,
+                                                     using: &rng)
+        chunk.blockers.addSphere(radius: bounds.1 * 0.8, center: bounds.0)
+        return true
     }
 
     private func addStreetLamp(at base: SIMD3<Float>, facing: SIMD3<Float>) {
@@ -578,13 +795,19 @@ final class CityGridBuilder {
         let armEnd = base + SIMD3<Float>(0, 6, 0) + facing * 1.4
         builder.addBox(base: base + SIMD3<Float>(0, 5.9, 0) + facing * 0.7, size: SIMD3<Float>(1.4, 0.12, 0.12),
                        yaw: facing.z != 0 ? Float.pi / 2 : 0, side: palette.lampPost)
-        builder.addBox(base: armEnd - SIMD3<Float>(0, 0.35, 0), size: SIMD3<Float>(0.6, 0.3, 0.35),
-                       side: palette.lampGlow)
-        chunk.addCollider(size: SIMD3<Float>(0.3, 6, 0.3), center: base + SIMD3<Float>(0, 3, 0))
+        builder.withAtlasUV(palette.lampUV) {
+            builder.addBox(base: armEnd - SIMD3<Float>(0, 0.35, 0), size: SIMD3<Float>(0.6, 0.3, 0.35),
+                           side: palette.emissive)
+        }
+        chunk.poles.addCylinder(radius: 0.15, height: 6, base: base)
     }
 
-    private func randomNeon() -> SCNMaterial {
-        palette.neon[Int.random(in: 0..<palette.neon.count, using: &rng)]
+    private func randomNeonUV() -> SIMD2<Float> {
+        palette.neonUV(Int.random(in: 0..<MaterialPalette.neonColorCount, using: &rng))
+    }
+
+    private func randomAwningUV() -> SIMD2<Float> {
+        palette.awningUV(Int.random(in: 0..<MaterialPalette.awningColorCount, using: &rng))
     }
 
     // MARK: - Edges of the map
@@ -600,17 +823,17 @@ final class CityGridBuilder {
             // Boardwalk
             let boardwalk = SIMD3<Float>(boardwalkStart + boardwalkWidth / 2, 0, midZ)
             let chunk = self.chunk(at: boardwalk)
-            chunk.builder.addBox(base: boardwalk, size: SIMD3<Float>(boardwalkWidth, 0.3, z1 - z),
-                                 side: palette.wood, top: palette.boardwalk)
+            chunk.ground.addBox(base: boardwalk, size: SIMD3<Float>(boardwalkWidth, 0.3, z1 - z),
+                                side: palette.boardwalk, top: palette.boardwalk)
             chunk.addCollider(size: SIMD3<Float>(boardwalkWidth, 0.3, z1 - z), center: boardwalk + SIMD3<Float>(0, 0.15, 0))
             // Sand from the boardwalk to just past the shoreline.
             let sandStart = boardwalkStart + boardwalkWidth
             let sand = SIMD3<Float>((sandStart + shoreX + 4) / 2, 0.01, midZ)
-            self.chunk(at: sand).builder.addFlatRect(center: sand, width: shoreX + 4 - sandStart, length: z1 - z,
-                                                     material: palette.sand)
+            self.chunk(at: sand).ground.addFlatRect(center: sand, width: shoreX + 4 - sandStart, length: z1 - z,
+                                                    material: palette.sand)
             // Grass verge between Ocean Drive and the boardwalk.
             let verge = SIMD3<Float>(beachStart + 0.25, 0.012, midZ)
-            self.chunk(at: verge).builder.addFlatRect(center: verge, width: 0.5, length: z1 - z, material: palette.grass)
+            self.chunk(at: verge).ground.addFlatRect(center: verge, width: 0.5, length: z1 - z, material: palette.grass)
             // Invisible sea wall at the waterline.
             let wall = SIMD3<Float>(shoreX + 1, 3, midZ)
             self.chunk(at: wall).addCollider(size: SIMD3<Float>(2, 6, z1 - z), center: wall)
@@ -618,8 +841,12 @@ final class CityGridBuilder {
         }
 
         let sandMin = boardwalkStart + boardwalkWidth + 2
+        // Palms (never shrubs) grow on the sand.
+        let sandEnd = shoreX - 12
+        zones.addParcel(center: SIMD3<Float>((sandMin + sandEnd) / 2, 0, 0),
+                        size: SIMD2<Float>(sandEnd - sandMin + 1, 2 * half - 14), palms: true, shrubs: false)
         for _ in 0..<34 {
-            let p = SIMD3<Float>(Float.random(in: sandMin...(shoreX - 12), using: &rng), 0.01,
+            let p = SIMD3<Float>(Float.random(in: sandMin...sandEnd, using: &rng), 0.01,
                                  Float.random(in: (-half + 8)...(half - 8), using: &rng))
             addPalm(at: p, height: Float.random(in: 8...13, using: &rng), hero: false)
         }
@@ -628,8 +855,10 @@ final class CityGridBuilder {
                                  Float.random(in: (-half + 10)...(half - 10), using: &rng))
             let builder = chunk(at: p).builder
             builder.addTube(path: [p, p + SIMD3<Float>(0, 2.3, 0)], radii: [0.04, 0.04], sides: 5, material: palette.trim)
-            builder.addCone(base: p + SIMD3<Float>(0, 2.0, 0), radius: 1.5, height: 0.5, sides: 8,
-                            material: palette.umbrellas[Int.random(in: 0..<palette.umbrellas.count, using: &rng)])
+            builder.withAtlasUV(randomAwningUV()) {
+                builder.addCone(base: p + SIMD3<Float>(0, 2.0, 0), radius: 1.5, height: 0.5, sides: 8,
+                                material: palette.awnings)
+            }
         }
         for k in 0..<3 {
             let p = SIMD3<Float>(shoreX - 16, 0.01, -120 + Float(k) * 120)
@@ -649,7 +878,9 @@ final class CityGridBuilder {
         builder.addBox(base: base + SIMD3<Float>(0, 2.2, 0), size: SIMD3<Float>(3, 0.2, 3), side: palette.wood)
         builder.addBox(base: base + SIMD3<Float>(0, 2.4, 0), size: SIMD3<Float>(2.6, 2, 2.6), side: color,
                        top: palette.trim)
-        builder.addBox(base: base + SIMD3<Float>(0, 4.4, 0), size: SIMD3<Float>(3.2, 0.25, 3.2), side: randomNeon())
+        builder.withAtlasUV(randomNeonUV()) {
+            builder.addBox(base: base + SIMD3<Float>(0, 4.4, 0), size: SIMD3<Float>(3.2, 0.25, 3.2), side: palette.emissive)
+        }
         chunk.addCollider(size: SIMD3<Float>(3, 4.6, 3), center: base + SIMD3<Float>(0, 2.3, 0))
     }
 
@@ -673,8 +904,8 @@ final class CityGridBuilder {
             while z < half - 0.01 {
                 let z1 = min(z + tile, half)
                 let center = SIMD3<Float>((x + x1) / 2, 0.008, (z + z1) / 2)
-                chunk(at: center).builder.addFlatRect(center: center, width: x1 - x, length: z1 - z,
-                                                      material: palette.roadDamaged)
+                chunk(at: center).ground.addFlatRect(center: center, width: x1 - x, length: z1 - z,
+                                                     material: palette.roadDamaged)
                 z = z1
             }
             x = x1
@@ -688,7 +919,7 @@ final class CityGridBuilder {
             let yard = self.chunk(at: base)
             yard.builder.addBox(base: base, size: size, side: palette.roof, top: palette.metalPlate)
             yard.builder.addBox(base: base + SIMD3<Float>(size.x / 2 + 0.05, 0, 0), size: SIMD3<Float>(0.1, 5, 8),
-                                 side: palette.rustyMetal[1])
+                                side: palette.rustyMetal[1])
             yard.addCollider(size: size, center: base + SIMD3<Float>(0, size.y / 2, 0))
         }
 
@@ -706,12 +937,12 @@ final class CityGridBuilder {
                     let yard = self.chunk(at: base)
                     for level in 0..<stack {
                         yard.builder.addBox(base: base + SIMD3<Float>(0, Float(level) * containerSize.y, 0),
-                                             size: containerSize,
-                                             side: palette.rustyMetal[Int.random(in: 0..<palette.rustyMetal.count, using: &rng)])
+                                            size: containerSize,
+                                            side: palette.rustyMetal[Int.random(in: 0..<palette.rustyMetal.count, using: &rng)])
                     }
                     let height = Float(stack) * containerSize.y
                     yard.addCollider(size: SIMD3<Float>(containerSize.x, height, containerSize.z),
-                                      center: base + SIMD3<Float>(0, height / 2, 0))
+                                     center: base + SIMD3<Float>(0, height / 2, 0))
                 }
                 cz += 9
             }
@@ -719,14 +950,31 @@ final class CityGridBuilder {
         }
     }
 
-    /// Palm boulevards and striped parking lots north and south of the grid.
+    /// Palm boulevards north and south of the grid: a raised grass verge (in
+    /// 40 m pieces so each sits in its own chunk) carrying the palms and shrubs,
+    /// plus striped parking bays on the asphalt beyond.
     private func buildOuterBoulevards() {
         let start = cityEdge + spec.roadWidth + 2
+        let vergeWidth: Float = 2.6
+        let vergeEnd = cityEdge + 2
         for sign: Float in [-1, 1] {
+            var x0 = -vergeEnd
+            while x0 < vergeEnd - 0.01 {
+                let x1 = min(x0 + 40, vergeEnd)
+                let piece = SIMD3<Float>((x0 + x1) / 2, 0, sign * start)
+                let chunk = self.chunk(at: piece)
+                chunk.ground.addBox(base: piece, size: SIMD3<Float>(x1 - x0, curb, vergeWidth),
+                                    side: palette.sidewalk, top: palette.grass)
+                chunk.addCollider(size: SIMD3<Float>(x1 - x0, curb, vergeWidth), center: piece + SIMD3<Float>(0, curb / 2, 0))
+                x0 = x1
+            }
+            zones.addParcel(center: SIMD3<Float>(0, 0, sign * start), size: SIMD2<Float>(2 * vergeEnd, vergeWidth - 0.2),
+                            palms: true, shrubs: true)
+
             var x = -cityEdge
             while x <= cityEdge {
-                addPalm(at: SIMD3<Float>(x, 0, sign * start), height: Float.random(in: 8...12, using: &rng), hero: false)
-                addShrub(at: SIMD3<Float>(x + 4, 0, sign * start), radius: 0.8,
+                addPalm(at: SIMD3<Float>(x, curb, sign * start), height: Float.random(in: 8...12, using: &rng), hero: false)
+                addShrub(at: SIMD3<Float>(x + 4, curb, sign * start), radius: 0.8,
                          flowering: Float.random(in: 0...1, using: &rng) < 0.4)
                 x += 9
             }
@@ -734,7 +982,10 @@ final class CityGridBuilder {
             var px = -cityEdge + 6
             while px < cityEdge - 6 {
                 let stripe = SIMD3<Float>(px, 0.015, sign * (start + 14))
-                chunk(at: stripe).builder.addFlatRect(center: stripe, width: 0.12, length: 5, material: palette.paintWhite)
+                let ground = chunk(at: stripe).ground
+                ground.withAtlasUV(palette.paintWhiteUV) {
+                    ground.addFlatRect(center: stripe, width: 0.12, length: 5, material: palette.paint)
+                }
                 px += 2.8
             }
         }
@@ -751,7 +1002,8 @@ final class CityGridBuilder {
         }
         return RoadNetwork(lines: roadLines, reach: cityEdge + spec.roadWidth, roadWidth: spec.roadWidth,
                            laneOffset: 1.6, blockCenters: centers, blockSize: spec.blockSize,
-                           sidewalkPath: spec.blockSize / 2 - 0.6, curbHeight: curb,
+                           blockPitch: pitch, blockGridRadius: spec.gridRadius,
+                           sidewalkPath: walkLine, curbHeight: curb,
                            beachStart: beachStart, shoreX: shoreX, worldHalf: half)
     }
 

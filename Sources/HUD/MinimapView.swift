@@ -3,7 +3,8 @@ import simd
 
 /// GTA-style radar: rounded square, heading-up (the camera's view direction
 /// points up), with the road grid, beach and ocean, the player arrow in the
-/// centre, AI traffic and parked-car blips, and a north marker on the rim.
+/// centre, AI traffic (amber car-shaped blips pointing the way they drive,
+/// fading toward the rim) and parked-car blips, and a north marker on the rim.
 /// Zooms out with speed.
 ///
 /// Polls `MinimapFeed` at 30 Hz from a TimelineView and draws with Canvas, so
@@ -89,13 +90,29 @@ struct MinimapView: View {
             return CGPoint(x: Double(size.width) / 2 + (dx * c - dz * s) * Double(scale),
                            y: Double(size.height) / 2 + (dx * s + dz * c) * Double(scale))
         }
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let edge = Double(size.width) / 2
         for blip in snapshot.blips {
             let p = toScreen(blip.x, blip.z)
             guard rect.insetBy(dx: -4, dy: -4).contains(p) else { continue }
             switch blip.kind {
             case .traffic:
-                context.fill(Path(ellipseIn: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)),
-                             with: .color(.white.opacity(0.85)))
+                // A small car pointing the way it drives; amber so it reads on the grey roads.
+                let reach = hypot(Double(p.x - center.x), Double(p.y - center.y)) / edge
+                let opacity = 1 - 0.45 * min(max((reach - 0.55) / 0.45, 0), 1)
+                let angle = Double(atan2(blip.hz, blip.hx)) + rotation
+                var car = Path()
+                car.move(to: CGPoint(x: 5, y: 0))
+                car.addLine(to: CGPoint(x: 2, y: -2.8))
+                car.addLine(to: CGPoint(x: -4, y: -2.8))
+                car.addLine(to: CGPoint(x: -4, y: 2.8))
+                car.addLine(to: CGPoint(x: 2, y: 2.8))
+                car.closeSubpath()
+                var marker = context
+                marker.translateBy(x: p.x, y: p.y)
+                marker.rotate(by: .radians(angle))
+                marker.fill(car, with: .color(Color(red: 1.0, green: 0.72, blue: 0.2).opacity(opacity)))
+                marker.stroke(car, with: .color(.black.opacity(0.75 * opacity)), lineWidth: 1)
             case .parkedCar:
                 let square = Path(roundedRect: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8), cornerRadius: 2)
                 context.fill(square, with: .color(Color(red: 0.3, green: 0.6, blue: 1)))
@@ -115,7 +132,7 @@ struct MinimapView: View {
                      with: .color(.black.opacity(0.65)))
         context.draw(Text("N").font(.system(size: 10, weight: .heavy)).foregroundColor(.white), at: n)
 
-        // Player arrow: points where the player / car faces, relative to the camera.
+        // Player arrow: the (smoothed) direction of travel, relative to the camera.
         let heading = snapshot.heading
         let arrowAngle = Double(atan2(heading.y, heading.x)) + rotation
         var arrow = Path()

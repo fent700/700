@@ -57,6 +57,12 @@ struct RenderSettings {
     var iblResolution: Int
     var fogStart: Float
     var fogEnd: Float
+    /// Static chunks whose nearest point is beyond this are hidden. At or past
+    /// `fogEnd` they're pure fog colour, so culling them can't pop.
+    var cullDistance: Float
+    /// How far (m, horizontally) an off-screen caster's shadow is assumed to reach
+    /// into view when frustum culling. Bigger keeps more off-screen chunks for shadows.
+    var shadowCasterReach: Float
 
     static let iPhone17Base = RenderSettings(
         upscaling: .metalFX,
@@ -78,8 +84,10 @@ struct RenderSettings {
         asphaltShader: true,
         proceduralSky: true,
         iblResolution: 256,
-        fogStart: 130,
-        fogEnd: 420
+        fogStart: 120,
+        fogEnd: 360,
+        cullDistance: 360,
+        shadowCasterReach: 60
     )
 
     /// Cheaper fallback for older devices.
@@ -88,7 +96,7 @@ struct RenderSettings {
         shadowMapSize: 1024, shadowCascades: 1, shadowSamples: 4, shadowSoftness: 1.5, maxShadowDistance: 50,
         lodMidDistance: 35, lodFarDistance: 90, lodHysteresis: 4, cityMidCell: 0.5, cityFarCell: 2.2,
         roadAnisotropy: 8, surfaceAnisotropy: 4, asphaltShader: true, proceduralSky: true,
-        iblResolution: 128, fogStart: 100, fogEnd: 320
+        iblResolution: 128, fogStart: 100, fogEnd: 300, cullDistance: 300, shadowCasterReach: 40
     )
 
     /// The preset the game uses.

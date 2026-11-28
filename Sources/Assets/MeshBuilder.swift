@@ -8,35 +8,67 @@ import simd
 /// UV convention (shared with `TriangleSoup` box UVs): horizontal faces use
 /// (x, z), vertical faces use (horizontal metres, -y), so tiling materials only
 /// need a `contentsTransform` of 1 / tile size to line up everywhere.
+///
+/// `PaletteAtlas` materials are the exception: while `atlasUV` is set, every
+/// face drawn with an atlas material gets that constant UV (one colour from the
+/// atlas), and faces with ordinary materials keep their metre UVs.
 final class MeshBuilder {
     private var positions: [Float] = []
     private var normals: [Float] = []
     private var uvs: [Float] = []
     private var elementIndices: [[UInt32]] = []
     private var materials: [SCNMaterial] = []
+    private var elementIsAtlas: [Bool] = []
     private var elementForMaterial: [ObjectIdentifier: Int] = [:]
+    /// Constant UV for atlas-material faces (nil: use the UVs passed in).
+    var atlasUV: SIMD2<Float>?
+    private var activeUV: SIMD2<Float>?
+
+    /// One mound of a foliage cluster.
+    private struct Lump {
+        var center: SIMD3<Float>
+        var radius: Float
+        var squash: Float
+        var row: Int
+    }
 
     var isEmpty: Bool { positions.isEmpty }
     var triangleCount: Int { elementIndices.reduce(0) { $0 + $1.count } / 3 }
 
     // MARK: - Primitives
 
+    /// Element for `material`; also decides whether the following vertices take `atlasUV`.
     private func element(for material: SCNMaterial) -> Int {
         let key = ObjectIdentifier(material)
-        if let existing = elementForMaterial[key] { return existing }
-        let index = elementIndices.count
-        elementForMaterial[key] = index
-        elementIndices.append([])
-        materials.append(material)
+        let index: Int
+        if let existing = elementForMaterial[key] {
+            index = existing
+        } else {
+            index = elementIndices.count
+            elementForMaterial[key] = index
+            elementIndices.append([])
+            materials.append(material)
+            elementIsAtlas.append(PaletteAtlas.atlas(for: material) != nil)
+        }
+        activeUV = elementIsAtlas[index] ? atlasUV : nil
         return index
     }
 
     private func vertex(_ p: SIMD3<Float>, _ n: SIMD3<Float>, _ uv: SIMD2<Float>) -> UInt32 {
         let index = UInt32(positions.count / 3)
+        let finalUV = activeUV ?? uv
         positions.append(contentsOf: [p.x, p.y, p.z])
         normals.append(contentsOf: [n.x, n.y, n.z])
-        uvs.append(contentsOf: [uv.x, uv.y])
+        uvs.append(contentsOf: [finalUV.x, finalUV.y])
         return index
+    }
+
+    /// Runs `body` with `atlasUV` set, then restores the previous value.
+    func withAtlasUV(_ uv: SIMD2<Float>, _ body: () -> Void) {
+        let previous = atlasUV
+        atlasUV = uv
+        body()
+        atlasUV = previous
     }
 
     /// Triangle with explicit per-corner normals and UVs (counter-clockwise = front).
@@ -231,37 +263,92 @@ final class MeshBuilder {
         }
     }
 
-    /// Lumpy low-poly bush (~48 triangles) sitting on `base`.
-    func addShrub<G: RandomNumberGenerator>(base: SIMD3<Float>, radius: Float, material: SCNMaterial,
-                                            using rng: inout G) {
-        let rings = 4, sides = 7
-        let squash = Float.random(in: 0.65...0.9, using: &rng)
-        var grid: [[SIMD3<Float>]] = []
-        for r in 0...rings {
-            let phi = Float(r) / Float(rings) * Float.pi          // 0 top ... π bottom
-            var row: [SIMD3<Float>] = []
-            for j in 0..<sides {
-                let theta = Float(j) / Float(sides) * 2 * Float.pi
-                let wobble = (r == 0 || r == rings) ? 1 : Float.random(in: 0.82...1.15, using: &rng)
-                let dir = SIMD3<Float>(sin(phi) * cos(theta), cos(phi) * squash, sin(phi) * sin(theta))
-                var p = base + SIMD3<Float>(0, radius * squash, 0) + dir * (radius * wobble)
-                p.y = max(p.y, base.y)
-                row.append(p)
-            }
-            grid.append(row)
+    /// Layered foliage cluster sitting on `base`: a crown lump plus 2–4 lower
+    /// satellite lumps, so the silhouette is a soft, irregular mound instead of
+    /// one faceted sphere. Normals blend each lump's own normal with the
+    /// cluster's (smooth "foliage normals"), and shade comes from the atlas ramp:
+    /// dark at the base and in the crevices, light on the sunlit top.
+    ///
+    /// - Parameters:
+    ///   - rows: atlas rows to pick per lump (greens; a flowering bush passes a
+    ///     flower row too, which only the upper lumps use).
+    ///   - flowers: atlas row for blossom lumps, or nil.
+    /// - Returns: the cluster's bounding sphere (centre, radius) for camera blockers.
+    @discardableResult
+    func addFoliageCluster<G: RandomNumberGenerator>(base: SIMD3<Float>, radius: Float, material: SCNMaterial,
+                                                     atlas: PaletteAtlas, greens: [Int], flowers: Int?,
+                                                     using rng: inout G) -> (SIMD3<Float>, Float) {
+        let height = radius * Float.random(in: 0.85 ... 1.1, using: &rng)
+        let clusterCenter = base + SIMD3<Float>(0, height * 0.5, 0)
+        var lumps: [Lump] = []
+        let crownRow = greens[Int.random(in: 0..<greens.count, using: &rng)]
+        lumps.append(Lump(center: base + SIMD3<Float>(0, height * 0.58, 0), radius: radius * 0.72,
+                          squash: Float.random(in: 0.75 ... 0.9, using: &rng), row: crownRow))
+        let satellites = radius > 0.6 ? Int.random(in: 3 ... 4, using: &rng) : Int.random(in: 2 ... 3, using: &rng)
+        let spin = Float.random(in: 0 ..< (2 * Float.pi), using: &rng)
+        for k in 0..<satellites {
+            let angle = spin + Float(k) / Float(satellites) * 2 * Float.pi + Float.random(in: -0.4 ... 0.4, using: &rng)
+            let reach = radius * Float.random(in: 0.38 ... 0.5, using: &rng)
+            let lumpRadius = radius * Float.random(in: 0.44 ... 0.56, using: &rng)
+            let row = Float.random(in: 0 ... 1, using: &rng) < 0.7 ? crownRow
+                : greens[Int.random(in: 0..<greens.count, using: &rng)]
+            lumps.append(Lump(center: base + SIMD3<Float>(cos(angle) * reach, lumpRadius * 0.8, sin(angle) * reach),
+                              radius: lumpRadius, squash: Float.random(in: 0.7 ... 0.85, using: &rng), row: row))
         }
-        let center = base + SIMD3<Float>(0, radius * squash, 0)
-        for r in 0..<rings {
-            for j in 0..<sides {
-                let a = grid[r][j], b = grid[r][(j + 1) % sides], c = grid[r + 1][(j + 1) % sides], d = grid[r + 1][j]
-                for tri in [[a, b, c], [a, c, d]] {
-                    let n = TriangleSoup.safeNormalize((tri[0] + tri[1] + tri[2]) / 3 - center)
-                    addTriangle(tri[0], tri[1], tri[2], normals: n, n, n,
-                                uvs: SIMD2<Float>(tri[0].x, tri[0].y), SIMD2<Float>(tri[1].x, tri[1].y),
-                                SIMD2<Float>(tri[2].x, tri[2].y), material: material)
+        if let flowers {
+            // Blossom caps on top: the crown plus one or two upper lumps.
+            lumps[0].row = flowers
+            let extra = Int.random(in: 1 ... 2, using: &rng)
+            for _ in 0..<extra {
+                let angle = Float.random(in: 0 ..< (2 * Float.pi), using: &rng)
+                let r = radius * Float.random(in: 0.3 ... 0.38, using: &rng)
+                lumps.append(Lump(center: base + SIMD3<Float>(cos(angle) * radius * 0.3, height * 0.78,
+                                                              sin(angle) * radius * 0.3),
+                                  radius: r, squash: 0.8, row: flowers))
+            }
+        }
+
+        let rings = 3, sides = 6
+        let top = base.y + height * 1.05
+        for lump in lumps {
+            let shadeJitter = Float.random(in: -0.08 ... 0.08, using: &rng)
+            var grid: [[(SIMD3<Float>, SIMD3<Float>, SIMD2<Float>)]] = []
+            for r in 0...rings {
+                // phi from the top pole down to a ring just below the lump's equator; the
+                // underside is hidden in the cluster and in the ground, so it isn't built.
+                let phi = Float(r) / Float(rings) * Float.pi * 0.62
+                var row: [(SIMD3<Float>, SIMD3<Float>, SIMD2<Float>)] = []
+                for j in 0..<sides {
+                    let theta = Float(j) / Float(sides) * 2 * Float.pi + (r % 2 == 0 ? 0 : Float.pi / Float(sides))
+                    let wobble = r == 0 ? 1 : Float.random(in: 0.86 ... 1.12, using: &rng)
+                    let dir = SIMD3<Float>(sin(phi) * cos(theta), cos(phi) * lump.squash, sin(phi) * sin(theta))
+                    var p = lump.center + dir * (lump.radius * wobble)
+                    p.y = max(p.y, base.y)
+                    let ownNormal = TriangleSoup.safeNormalize(SIMD3<Float>(dir.x, dir.y / lump.squash, dir.z))
+                    let clusterNormal = TriangleSoup.safeNormalize(p - clusterCenter)
+                    let normal = TriangleSoup.safeNormalize(ownNormal * 0.45 + clusterNormal * 0.55)
+                    // Light toward the top and outer surface, dark low down.
+                    let heightShade = (p.y - base.y) / max(top - base.y, 0.01)
+                    let shade = 0.12 + 0.62 * heightShade + 0.22 * max(normal.y, 0) + shadeJitter
+                    row.append((p, normal, atlas.uv(row: lump.row, shade: shade)))
+                }
+                grid.append(row)
+            }
+            for r in 0..<rings {
+                for j in 0..<sides {
+                    let a = grid[r][j], b = grid[r][(j + 1) % sides]
+                    let c = grid[r + 1][(j + 1) % sides], d = grid[r + 1][j]
+                    if r == 0 {
+                        // Top cap: the first ring is the pole (all points equal), one triangle per side.
+                        addTriangle(a.0, c.0, d.0, normals: a.1, c.1, d.1, uvs: a.2, c.2, d.2, material: material)
+                    } else {
+                        addTriangle(a.0, b.0, c.0, normals: a.1, b.1, c.1, uvs: a.2, b.2, c.2, material: material)
+                        addTriangle(a.0, c.0, d.0, normals: a.1, c.1, d.1, uvs: a.2, c.2, d.2, material: material)
+                    }
                 }
             }
         }
+        return (clusterCenter, radius * 0.95)
     }
 
     // MARK: - Output

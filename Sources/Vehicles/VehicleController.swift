@@ -110,6 +110,16 @@ final class VehicleController: Drivable {
         return length > 0.001 ? forward / length : SIMD3<Float>(0, 0, 1)
     }
 
+    var velocity: SIMD3<Float> {
+        guard let v = node.physicsBody?.velocity else { return .zero }
+        return SIMD3<Float>(v.x, v.y, v.z)
+    }
+
+    func applyImpulse(_ impulse: SIMD3<Float>) {
+        guard let body = node.physicsBody, simd_length_squared(impulse) > 1e-6 else { return }
+        body.applyForce(SCNVector3(x: impulse.x, y: impulse.y, z: impulse.z), asImpulse: true)
+    }
+
     func doorWorldPositions() -> [SIMD3<Float>] {
         let presentation = node.presentation
         return doorLocalPositions.map { presentation.simdConvertPosition($0, to: nil) }
@@ -278,14 +288,13 @@ final class VehicleController: Drivable {
     // MARK: - Construction
 
     private static func makeChassisBody(spec: VehicleSpec) -> SCNPhysicsBody {
-        let size = spec.bodySize
-        let shape = SCNPhysicsShape(geometry: SCNBox(width: CGFloat(size.x), height: CGFloat(size.y),
-                                                     length: CGFloat(size.z), chamferRadius: 0),
-                                    options: nil)
-        let body = SCNPhysicsBody(type: .dynamic, shape: shape)
+        let body = SCNPhysicsBody(type: .dynamic, shape: chassisShape(size: spec.bodySize))
         body.mass = spec.mass
-        body.friction = 0.4
-        body.restitution = 0.05
+        // Low friction + some restitution: scraping a wall or clipping a pole
+        // deflects the car along the surface instead of gluing it to a dead stop.
+        // (Bullet multiplies both values with the other body's.)
+        body.friction = 0.15
+        body.restitution = 0.3
         body.rollingFriction = 0
         body.damping = 0.05
         body.angularDamping = 0.35
@@ -296,6 +305,17 @@ final class VehicleController: Drivable {
         body.categoryBitMask = PhysicsCategory.vehicle
         body.collisionBitMask = PhysicsCategory.all
         return body
+    }
+
+    /// Convex hull of a chamfered box: rounded corners glance off poles and
+    /// wall corners instead of catching on them like a sharp box does.
+    static func chassisShape(size: SIMD3<Float>) -> SCNPhysicsShape {
+        let chamfer = CGFloat(min(0.28, min(size.x, size.y) * 0.3))
+        let box = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y), length: CGFloat(size.z),
+                         chamferRadius: chamfer)
+        box.chamferSegmentCount = 2
+        return SCNPhysicsShape(geometry: box,
+                               options: [.type: SCNPhysicsShape.ShapeType.convexHull.rawValue])
     }
 
     /// Box-car visuals: lower body, cabin, headlights (+Z front) and taillights.
