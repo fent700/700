@@ -1491,9 +1491,9 @@ final class CityLifeSystem {
             }
         }
 
-        let box = SCNBox(width: CGFloat(extents.x), height: CGFloat(extents.y), length: CGFloat(extents.z),
-                         chamferRadius: 0)
-        let shape = SCNPhysicsShape(shapes: [SCNPhysicsShape(geometry: box, options: nil)],
+        // Driving: rounded hull (like the player's chassis), so even sub-threshold
+        // glancing contacts slide off the corners instead of catching.
+        let shape = SCNPhysicsShape(shapes: [VehicleController.chassisShape(size: extents)],
                                     transforms: [NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, bodyLift, 0))])
 
         // Dynamic (after a hit): rounded hull reaching down to the tyres' contact
