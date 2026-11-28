@@ -15,26 +15,34 @@ Sources/
               CityLifeSystem (pooled traffic + pedestrians), RoadNetwork (road graph),
               WorldBuilder, PhysicsCategory, MathUtilities
   Rendering/  RenderSettings (iPhone 17 preset), TimeOfDay (clock, sun path, sky palettes),
-              EnvironmentController (sun/moon, cascaded soft shadows, haze, IBL, exposure),
-              LODSystem (50 m / 130 m mesh + material switching), UpscalingRenderer (MetalFX),
+              EnvironmentController (sun/moon, sky fill + bounce, cascaded soft shadows, humid
+              haze, IBL, exposure), LODSystem (55 m / 130 m mesh + material switching),
+              UpscalingRenderer (MetalFX), DisplayGradePass + ColorGrading (filmic display grade),
               PerformanceGovernor (thermal / memory / frame-rate budgets)
-  Player/     PlayerController (movement + enter/exit state machine), PlayerAvatar
-              (capsule collider), CameraRig (follow/orbit camera, speed FOV boost)
+  Player/     PlayerController (momentum movement + boarding state machine), PlayerAvatar
+              (capsule collider, lean, head look, footstep cadence), CameraRig (spring follow/orbit
+              camera, speed FOV boost, collision sweep)
   Vehicles/   VehicleController (SCNPhysicsVehicle), Vehicle (VehicleSpec tuning,
               VehicleInput, Drivable protocol), VehicleSystem
   HUD/        HUDView (+ loading screen), MinimapView + MinimapFeed, TouchZones, HUDButtons, HUDModel
   Assets/     AssetManifest (which files), AssetLoader (async import, normalising, car/kit splitting),
               TriangleSoup + MeshSplitter (gather / split / rebuild meshes), MeshBuilder (procedural
               geometry), StaticBatcher, MaterialPalette + ProceduralTextures + PBRMaterialFactory,
-              CityGridBuilder (zoned city, vegetation, roads, beach), CharacterAnimator
+              CityGridBuilder (zoned city, vegetation, roads, beach), CharacterAnimator (speed blend
+              space), VehicleMaterials (paint / glass / chrome / rubber / lamp calibration)
   Shaders/    SkyDome.metal + SkyDome.swift (procedural sky SCNProgram), AsphaltSurfaceShader
-              (wet-road Metal surface shader), TestBlock.metal, MetalShaders.swift
+              (wet road / sidewalk surface shader), VehicleShaders (Fresnel glass),
+              DisplayGrade.metal (final grade pass), TestBlock.metal, MetalShaders.swift
 Resources/
   Assets.xcassets                App icon, accent colour, launch colour
   Models/                        Characters, cars, city kits, palm (folder reference)
   Textures/                      11 PBR texture sets (folder reference)
-.github/workflows/build-ipa.yml  CI: unsigned Release archive → GrandDylanAutoVI.ipa
+.github/workflows/build-ipa.yml  CI: unsigned Release archive → GrandDylanAutoVI.ipa (Xcode 27)
+.github/workflows/xcode-27.yml   CI: Xcode 27 compile check + shader smoke render
+tools/shader-smoke/              Offscreen SceneKit render of the game's shaders (run by CI)
 ```
+
+`project.yml` picks up every `.swift` and `.metal` file under `Sources/` by folder, so new source files need no project edits (re-run `xcodegen generate` locally).
 
 ## Assets
 
@@ -75,7 +83,7 @@ What the loader does with them (all at runtime, so you can swap files freely):
 
 Adding more:
 - **Cars:** add a `VehicleAssetSpec` (pick a handling preset: `.supercar`, `.sports`, `.offroad`). If a car faces the wrong way, set `yawOffsetDegrees`.
-- **Character animation:** the worker only has an idle clip, so walking uses a procedural bob. To get proper walk and run cycles, get matching clips (for example, rig the model on Mixamo and download Walking and Running). Export each clip as its own `.usdz` from Blender and set `walkAnimationFile` / `sprintAnimationFile`.
+- **Character animation:** the worker only has an idle clip, so for now movement shows the procedural layer (lean, head look, footstep cadence and camera bob). `CharacterAnimator` already blends Idle / Walk / Jog / Sprint by ground speed, with speed-matched playback, as soon as clips exist. Get matching clips (for example, rig the model on Mixamo and download Walking, Jogging and Running), export each as its own `.usdz` from Blender, and set `walkAnimationFile` / `jogAnimationFile` / `sprintAnimationFile`. Then set each clip's speed in m/s (`walkClipSpeed`, `jogClipSpeed`, `sprintClipSpeed`) so the feet don't slide.
 - **Supported formats:** the loader reads USD/USDZ, SCN and OBJ (PLY/STL too). Convert GLB/glTF/FBX in Blender first.
 
 ## Build locally (macOS + Xcode 15 or later)
@@ -97,11 +105,13 @@ let carScene = try SCNScene(url: url)
 
 ## CI
 
-Every push to `main`, every PR, and manual runs (`workflow_dispatch`) build an **unsigned** Release IPA on `macos-latest`. To get it, open the run, then download the `GrandDylanAutoVI-ipa` artifact. GitHub delivers it as a zip that contains `GrandDylanAutoVI.ipa`.
+Every push to `main`, every PR, and manual runs (`workflow_dispatch`) build an **unsigned** Release IPA on the `xcode-27` runner (it stops with a clear error if the image has no Xcode 27). To get it, open the run, then download the `GrandDylanAutoVI-ipa` artifact. GitHub delivers it as a zip that contains `GrandDylanAutoVI.ipa`.
 
 The IPA is not code-signed. It has to be re-signed before it will install, for example with AltStore, Sideloadly or your own certificate.
 
 `xcode-27.yml` is a compile check on GitHub's Xcode 27 runner image (runner label `xcode-27`: macOS 27, Xcode 27, iOS 27 SDK). It runs on every push to any branch, every PR and manual runs, and builds Release for a generic iOS device, unsigned. The job summary lists Swift / Metal errors and warnings, and the full log is attached as `xcode-27-build-log`. The job fails with a clear message if the runner image has no Xcode 27.
+
+**Shader smoke render.** SceneKit compiles shader modifiers when the app runs, so a clean build doesn't prove they work. After the build, `xcode-27.yml` compiles `tools/shader-smoke` with the game's real shader sources and renders a test scene offscreen on the runner's GPU. The scene has wet asphalt, clear-coat paint, chrome, tinted glass over a yellow panel, and the sky program. It then runs the frames through the game's final grade pass. The job fails on any SceneKit or Metal shader error, or if the identity grade changes the image by more than 1.5/255. The PNGs are attached as `shader-smoke-renders`, and small JPEG previews are printed in the log as base64.
 
 ## Controls
 
@@ -120,29 +130,50 @@ The debug readout in the top-left corner sits in a dark translucent pill and sho
 
 Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderSettings.current` is set to `.iPhone17Base`, and `.low` is a cheaper preset for older devices. The preset values are starting budgets, not measurements: profile on a device with Instruments' Metal System Trace and tune from there.
 
-- **Level of detail (`LODSystem`):** every city chunk, car and hero palm has three detail levels. The switch points are 50 m and 130 m, with a 4 m dead band so nothing flickers at the threshold.
-  - Up to 50 m: full meshes and materials.
-  - 50 m to 130 m: simplified mesh (~35 cm clusters for the city). Materials drop clear coat and AO, and normal maps run at half strength.
-  - Beyond 130 m: coarse mesh (~1.6 m clusters for the city), drawn with vertex colours in two shared materials (matte and glossy). Nothing is sampled at this range: no textures, normal maps or clear coat. Neon and lamps keep their own glow materials. Hero palms aren't drawn at all.
+- **Level of detail (`LODSystem`):** every city chunk, car and hero palm has three detail levels. The switch points are 55 m and 130 m, with a 4 m dead band so nothing flickers at the threshold.
+  - Up to 55 m: full meshes and materials.
+  - 55 m to 130 m: simplified mesh (~35 cm clusters for the city). Materials drop clear coat and AO, and normal maps run at half strength.
+  - Beyond 130 m: coarse mesh (~1.6 m clusters for the city), drawn with vertex colours in two shared materials (matte and glossy). Nothing is sampled at this range: no textures, normal maps or clear coat. Neon and lamps keep their own glow materials. Car glass turns opaque, so there's no blending at range. Hero palms aren't drawn at all.
   - Simplified meshes are built by vertex clustering when the assets load. Static chunks measure distance to their nearest edge, and cars and palms measure to their centre. The HUD shows how many entities are at each level as `LOD H/M/F`.
 - **Texture filtering:** roads and sidewalks use trilinear mipmaps with 16× anisotropic filtering, and other surfaces use 8×. Distant asphalt fades to its average instead of shimmering.
 - **Wet asphalt (`AsphaltSurfaceShader`):** SceneKit has no RealityKit `CustomMaterial`. Its equivalent is a Metal surface shader modifier that runs inside SceneKit's physically based lighting, so shadows, reflections and fog still apply to the road.
   - World-space noise makes damp patches and puddles. Wet areas darken and get glossier; puddles go glossy (roughness 0.18) and reflect the sky.
   - Roughness never drops below 0.14 and the clear coat is rough (0.32). With GGX, a highlight's peak grows as 1/α². Near-mirror puddles therefore turned the moon (and low sun) into a blinding pinpoint orb on the road; now it's a soft sheen. There are no streetlight light sources (lamp heads are emissive only), so the moon and sun are the only specular lobes on the road.
-  - Fine roughness grain appears only near the camera.
-  - At grazing angles roughness drops, so you get the long sheen down a street toward the sun.
+  - Wetness only builds on flat, upward-facing surfaces, so curb sides stay dry.
+  - **Micro grain:** about 4 cm of aggregate tilts the normal slightly and varies roughness. It fades with screen footprint, so it only shows where a pixel can resolve it and never shimmers.
+  - **Sun streak:** the low sun leaves an anisotropic streak, long along the view and narrow across it, that sits on wet areas. It's added as emission because SceneKit's PBR has no anisotropy. `EnvironmentController` updates its light direction and colour every frame, but only pushes the values when they change.
+  - At grazing angles roughness drops, so you get the long sheen down a street toward the sun. Roughness rises again with distance (45 to 120 m), so far reflections soften instead of aliasing.
   - All of it fades out before 125 m, so the far LOD swaps in without a pop.
-  - Adjust the look with `wetness` in `MaterialPalette` (0.55 on main roads, 0.35 on damaged roads).
+  - Adjust the look with `wetness` in `MaterialPalette`: 0.55 on main roads, 0.35 on damaged roads, and 0.22 on sidewalks, which use the same shader with smaller puddles.
+- **Cars (`VehicleMaterials`, `VehicleShaders`):** each imported car's materials are sorted into paint, glass, chrome, rubber, trim and lamps. Sorting uses material names (CarBody, Chromes, Glass, FrontLight and so on), transparency, emission and colour, with the largest surface as the fallback for paint. Each role gets calibrated PBR values:
+  - **Paint:** metalness 0.45 (0.25 for dark colours), roughness 0.38, and a full clear coat at roughness 0.04.
+  - **Glass:** a dark tint with a Fresnel fragment modifier. It's 42 % opaque head-on and nearly mirror-like at grazing angles, single-layer alpha, with no depth writes.
+  - **Chrome:** metalness 1, roughness 0.12.
+  - **Tyres:** albedo 0.035, roughness 0.88.
+  - **Lamps:** glossy, and they glow brighter at night.
 - **Sky (`SkyDome.metal`):** a camera-centred dome drawn by a compiled Metal program.
   - The colours blend from zenith to horizon and follow the time of day.
   - Sun scattering uses a Henyey–Greenstein Mie term plus Rayleigh, and the sun disk blooms in the HDR camera.
-  - Two layers of fractal-noise clouds scroll at different speeds and are lit from the sun's side. Stars come out at night.
+  - **Clouds:** three layers of fractal-noise cloud (high cirrus, plus cumulus body and detail) scroll at different speeds.
+    - Each cumulus sample also takes a density sample toward the sun. Thick cores go dark while thin edges near the sun glow, which gives the backlit silver lining.
+    - Octave count comes from `TimeOfDay.cloudOctaves`: 5, dropping to 3 or 2 when the phone is hot.
+  - Stars come out at night.
   - If the shader functions are ever missing from the build, the game falls back to the generated sky image.
 - **Time of day (`TimeOfDay`, `EnvironmentController`):**
   - The game starts at 17:36 (golden hour), and a full day lasts 48 real minutes. Change `timeOfDayStartHour`, `dayLengthMinutes` or `timeOfDayCycles` in `GameConfig`.
   - The sun rises over the ocean and sets inland. Its colour, intensity and direction follow the clock, and a dim moon takes over at night. Shadows are soft and cascaded: 2048² maps, 2 cascades, 8 samples, out to 80 m.
-  - The ambient fill, the haze and the exposure track the sky. Haze takes the horizon colour, so the far city fades into the sky.
-  - The image-based lighting map (what cars and glass reflect) is regenerated every quarter game-hour on a background queue.
+  - **Lighting rig:** besides the sun, there's a cool directional sky fill from the side away from the sun (no shadows) and a warm ground bounce. Exposure tracks the sky.
+  - **Humid haze:** it's exponential and takes the horizon colour. Around golden hour it starts nearer, thickens and warms toward the sun, so the far city fades into a humid glow.
+  - **Reflections (IBL):** SceneKit has no reflection probes. Instead, the image-based lighting map that cars, glass and puddles reflect is regenerated every quarter game-hour on a background queue at 512 px.
+    - It includes a procedural Miami skyline band: sunlit faces when the sun is behind you, and warm windows and a little neon at night.
+    - It drops to 256 or 128 px when the phone is hot.
+- **Filmic grade (`DisplayGradePass`, `ColorGrading`):** SceneKit does HDR exposure, tone mapping and subtle bloom (threshold 1.0, intensity 0.42). The MetalFX backend's final copy to the screen then goes through a display-space 32³ 3D LUT, with an ACES-style look:
+  - an S-curve with a soft toe and shoulder;
+  - highlights rolling toward white;
+  - +6 % midtone saturation;
+  - a light warm/teal split tone.
+  - **Cost and fallback:** it replaces a blit of the same size, so it costs one texture read and one 3D sample per pixel. The `SCNView` fallback path shows the ungraded image.
+  - **Why not SceneKit's own `colorGrading`:** the CI smoke render showed that SceneKit samples its LUT in linear light without half-texel correction. Even an identity LUT crushed shadows by up to 21/255. The grade pass is checked in CI to reproduce the frame within 0.01/255 with an identity table.
 - **Resolution and MetalFX (`UpscalingRenderer`):** by default the scene renders at 80% (about 2098×965) with 2× MSAA. MetalFX's spatial scaler (`MTLFXSpatialScaler`) then upscales it to the native 2622×1206. The HUD shows the active path.
   - **How it works:** an `SCNRenderer` draws into an offscreen texture, which MetalFX upscales into an `MTKView`. SceneKit still runs physics and the game loop inside that render call.
   - **Automatic fallback:** for its first few seconds the backend checks that frames contain real pixels and that physics is advancing. If either check fails, or MetalFX isn't available (for example in the Simulator), it switches to an `SCNView` rendering at the same 80% that Core Animation stretches to full size.
@@ -179,13 +210,13 @@ Top right, GTA-style: a rounded square that rotates with the camera (heading-up)
 
 `Sources/Rendering/PerformanceGovernor.swift` samples `ProcessInfo.processInfo.thermalState` (and its change notification), Low Power Mode, the memory footprint and the measured frame rate about once a second, and picks a tier:
 
-| Tier | When | Shadows | Traffic | Pedestrians | Render scale | LOD distances |
-|---|---|---|---|---|---|---|
-| full | nominal / fair | 80 m | 10 | 18 | 80 % | 50 / 130 m |
-| reduced | `.serious`, Low Power Mode, > 1.0 GB, memory warning, or sustained < 28 FPS | 45 m | 8 | 10 | 72 % | 40 / 104 m |
-| minimal | `.critical`, > 1.15 GB, or still dropping frames | 25 m, half the shadow samples | 8 | 6 | 67 % | 33 / 85 m |
+| Tier | When | Shadows | Clouds / IBL | Traffic | Pedestrians | Render scale | LOD distances |
+|---|---|---|---|---|---|---|---|
+| full | nominal / fair | 80 m | 5 octaves / 512 px | 10 | 18 | 80 % | 55 / 130 m |
+| reduced | `.serious`, Low Power Mode, > 2.2 GB, memory warning, or sustained < 28 FPS | 45 m | 3 / 256 px | 8 | 10 | 72 % | 44 / 104 m |
+| minimal | `.critical`, > 2.45 GB, or still dropping frames | 25 m, half the shadow samples | 2 / 128 px | 8 | 6 | 67 % | 36 / 85 m |
 
-The memory limits are set for a 1.2 GB footprint budget.
+The memory limits are set for a 2.5 GB footprint budget on the 8 GB iPhone 17. The `.serious` step-down covers the three things the overhaul made expensive: shadow distance, cloud octaves and reflection resolution.
 
 Stepping down is immediate; stepping back up waits for 20 s of good conditions so it doesn't bounce. The HUD shows the thermal state, the tier and the live car and pedestrian counts.
 
@@ -204,15 +235,22 @@ Also: Game Mode is enabled (`GCSupportsGameMode` and the games app category in I
 
 ## Tuning
 
-- On-foot movement, camera distances and the vehicle interaction radius: `PlayerTuning` in `PlayerController.swift`
-- Car handling (engine, brakes, suspension, steering, drift): `VehicleSpec` in `Vehicle.swift`. Add another `static let` for each new car.
-- Camera FOV boost and smoothing: `CameraRig.swift`
+- **On-foot movement:** `PlayerTuning` in `PlayerController.swift` holds the camera distances and vehicle interaction radius. It also holds the momentum model:
+  - acceleration of 7 m/s² (8.5 when sprinting), deceleration of 11 m/s² (6 coming out of a sprint, so a sprint-stop carries);
+  - a turn rate that falls from 9 to 3.6 rad/s with speed, and a quick pivot brake for reversals over 130°;
+  - banking into turns and a forward lean when accelerating or sprinting.
+- **Getting in and out of cars:** walk to the door, then a 0.6 s boarding move (step to the door, slide in, the camera pulls in) before control passes to the car. Getting out is a 0.5 s scripted step-out before physics takes over again.
+- **Car handling:** `VehicleSpec` in `Vehicle.swift` covers engine, brakes, suspension, steering and drift. Add another `static let` for each new car.
+  - **Body motion:** `bodyRollPerG`, `bodyPitchPerG`, `bodySpringHz` and `bodyDamping` set roll, nose dive and squat. They're a cosmetic spring on the body shell, since `SCNPhysicsVehicle` has no roll control.
+  - **Drift transitions:** `gripLossRate`, `gripRecoveryRate` and `slideGripScale` ease the rear grip in and out of a slide.
+  - **Steering:** it slows with speed, with more angular damping at speed. A slide allows full counter-steer.
+- **Camera:** `CameraRig.swift` sets the FOV boost and the critically damped spring follow. `followSmoothTime` 0.07 s and `verticalSmoothTime` 0.15 s give a light lag, plus the footstep micro-bob.
 
 SceneKit doesn't document which direction positive engine force or steering angle points. `VehicleController` checks both against the car's real motion during the first second of driving and flips them if needed. On the very first press of Gas, the car might briefly creep the wrong way.
 
 ## What you'll see
 
-A golden-hour city with a low sun, long shadows, a scattering sky with drifting clouds, wet glossy streets and bloom on the neon and street lamps. The clock keeps running into sunset, night and the next morning. You start on the palm-ringed plaza next to the fountain, which still holds the Metal-shaded test cube. Traffic drives around the grid, pedestrians walk the sidewalks, and four drivable cars are parked at the curb either side. Walk to any of them and tap Enter.
+A golden-hour Miami-style city: a low sun with long soft shadows, a humid haze, a scattering sky with backlit clouds, wet streets with puddles and a sun streak, clear-coated cars with tinted glass, and bloom on the neon and street lamps. The clock keeps running into sunset, night and the next morning. You start on the palm-ringed plaza next to the fountain, which still holds the Metal-shaded test cube. Traffic drives around the grid, pedestrians walk the sidewalks, and four drivable cars are parked at the curb either side. Walk to any of them and tap Enter.
 
 ## Notes
 

@@ -124,6 +124,7 @@ jobs:
             ${{ runner.temp }}/smoke/*.png
             ${{ runner.temp }}/smoke/smoke.log
           if-no-files-found: ignore
+          retention-days: 7
 
       # Small JPEG previews embedded in the log, for reviewers whose network
       # can reach the GitHub API but not the artifact blob store.
@@ -141,7 +142,6 @@ jobs:
             echo "END-PREVIEW $name"
             echo "::endgroup::"
           done
-          retention-days: 7
 
       - name: Summarise diagnostics
         if: always()
