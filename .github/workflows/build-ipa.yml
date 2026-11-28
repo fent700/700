@@ -2,7 +2,7 @@ name: Build IPA
 
 on:
   push:
-    branches: [main, grand-dylan-auto-vi]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
