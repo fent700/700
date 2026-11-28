@@ -38,9 +38,9 @@ struct VehicleSpec {
     var axleOffset: Float = 1.3
     var wheelConnectionHeight: Float = -0.05
     var suspensionRestLength: Float = 0.3
-    var suspensionStiffness: Float = 25
-    var suspensionCompression: Float = 4.4
-    var suspensionDamping: Float = 2.3
+    var suspensionStiffness: Float = 22
+    var suspensionCompression: Float = 4.2
+    var suspensionDamping: Float = 2.7
     var maximumSuspensionTravelCm: Float = 25
     var maximumSuspensionForce: Float = 40000
 
@@ -66,6 +66,18 @@ struct VehicleSpec {
     var gripFrictionSlip: Float = 1.4
     var driftFrictionSlip: Float = 0.55     // rear wheels while the handbrake is held
     var driftYawTorque: Float = 2600        // extra yaw assist while drifting (N·m)
+    /// How fast rear grip falls toward drift grip / recovers (1/s): smooth slides in and out.
+    var gripLossRate: Float = 3.2
+    var gripRecoveryRate: Float = 1.6
+    /// Rear grip multiplier while sliding (> 11° slip) on the throttle: holds a drift.
+    var slideGripScale: Float = 0.86
+
+    // Body motion (cosmetic, on top of the physics suspension): roll / pitch of the
+    // body shell per 1 g of lateral / longitudinal acceleration, and its spring.
+    var bodyRollPerG: Float = 0.06          // ≈ 3.4°
+    var bodyPitchPerG: Float = 0.042        // ≈ 2.4° nose dive braking / squat accelerating
+    var bodySpringHz: Float = 1.6
+    var bodyDamping: Float = 0.55
 
     static let testCompact = VehicleSpec(displayName: "Test Compact")
 
@@ -74,9 +86,13 @@ struct VehicleSpec {
         var spec = VehicleSpec(displayName: "Supercar")
         spec.mass = 1450
         spec.centerOfMassOffset = SIMD3<Float>(0, -0.3, 0)
-        spec.suspensionStiffness = 32
+        spec.suspensionStiffness = 28
+        spec.suspensionDamping = 3.0
         spec.suspensionRestLength = 0.22
         spec.maximumSuspensionTravelCm = 18
+        spec.bodyRollPerG = 0.035
+        spec.bodyPitchPerG = 0.028
+        spec.bodySpringHz = 2.1
         spec.maxEngineForce = 4600
         spec.maxReverseForce = 2000
         spec.topSpeedKmh = 230
@@ -94,8 +110,11 @@ struct VehicleSpec {
         var spec = VehicleSpec(displayName: "Sports Car")
         spec.mass = 1350
         spec.centerOfMassOffset = SIMD3<Float>(0, -0.3, 0)
-        spec.suspensionStiffness = 28
+        spec.suspensionStiffness = 24
+        spec.suspensionDamping = 2.8
         spec.suspensionRestLength = 0.25
+        spec.bodyRollPerG = 0.05
+        spec.bodyPitchPerG = 0.036
         spec.maxEngineForce = 3800
         spec.topSpeedKmh = 200
         spec.maxBrakingForce = 50
@@ -109,9 +128,13 @@ struct VehicleSpec {
         var spec = VehicleSpec(displayName: "Off-roader")
         spec.mass = 2300
         spec.centerOfMassOffset = SIMD3<Float>(0, -0.5, 0)
-        spec.suspensionStiffness = 18
+        spec.suspensionStiffness = 16
         spec.suspensionRestLength = 0.4
-        spec.suspensionDamping = 2.0
+        spec.suspensionDamping = 2.2
+        spec.bodyRollPerG = 0.1
+        spec.bodyPitchPerG = 0.065
+        spec.bodySpringHz = 1.2
+        spec.bodyDamping = 0.45
         spec.maximumSuspensionTravelCm = 40
         spec.maximumSuspensionForce = 80000
         spec.maxEngineForce = 5200

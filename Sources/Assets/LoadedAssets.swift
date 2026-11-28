@@ -6,7 +6,18 @@ import simd
 enum LocomotionClip: String, CaseIterable {
     case idle
     case walk
+    case jog
     case sprint
+
+    /// Dense index (0 … 3) for allocation-free per-clip arrays.
+    var index: Int {
+        switch self {
+        case .idle: return 0
+        case .walk: return 1
+        case .jog: return 2
+        case .sprint: return 3
+        }
+    }
 }
 
 /// A rigged character ready to drop into the scene.
@@ -15,13 +26,17 @@ final class CharacterAsset {
     let node: SCNNode
     /// Animation players already attached under `node`, grouped by clip.
     let clips: [LocomotionClip: [SCNAnimationPlayer]]
+    /// Ground speed (m/s) each clip was authored at.
     let walkClipSpeed: Float
+    let jogClipSpeed: Float
     let sprintClipSpeed: Float
 
-    init(node: SCNNode, clips: [LocomotionClip: [SCNAnimationPlayer]], walkClipSpeed: Float, sprintClipSpeed: Float) {
+    init(node: SCNNode, clips: [LocomotionClip: [SCNAnimationPlayer]], walkClipSpeed: Float, jogClipSpeed: Float,
+         sprintClipSpeed: Float) {
         self.node = node
         self.clips = clips
         self.walkClipSpeed = walkClipSpeed
+        self.jogClipSpeed = jogClipSpeed
         self.sprintClipSpeed = sprintClipSpeed
     }
 }

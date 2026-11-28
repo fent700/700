@@ -3,15 +3,27 @@ import SceneKit
 import UIKit
 import simd
 
-/// Owns the time of day and everything that follows it: the sun / moon key
-/// light and its soft cascaded shadows, the ambient sky fill, distance haze,
-/// the procedural sky dome, camera exposure and the image-based-lighting map.
+/// Owns the time of day and the whole lighting rig that follows it:
 ///
-/// `update` and `updateView` run on SceneKit's render thread.
+/// - key light: the sun (warm, soft cascaded shadows) or, at night, a cool moon
+/// - hemisphere fill: a cool, shadowless "sky" directional light from above
+///   (tilted away from the sun so it fills the shaded sides), plus a dimmer,
+///   warmer flat ambient standing in for light bounced off the ground
+/// - humid horizon haze: fog starts nearer and rises faster around golden hour
+///   and takes a little of the sun's colour, so the far city melts into a warm haze
+/// - the procedural sky dome, camera exposure and the image-based-lighting map
+///   (sky + city skyline, regenerated every quarter game-hour off the render thread)
+/// - the wet-road streak light (`AsphaltSurfaceShader.setLight`)
+///
+/// Colours are only pushed to SceneKit when they actually change, so the per-frame
+/// update allocates nothing. `update` and `updateView` run on SceneKit's render thread.
 final class EnvironmentController {
     let timeOfDay: TimeOfDay
     let sun: SCNNode
+    /// Flat ambient: the warm ground-bounce half of the hemisphere fill.
     let fill: SCNNode
+    /// Cool directional sky light from above, no shadows.
+    let skyFill: SCNNode
     let skyDome: SkyDome?
 
     private unowned let scene: SCNScene
@@ -26,28 +38,42 @@ final class EnvironmentController {
     /// Game hours between IBL refreshes. Each refresh makes SceneKit re-filter
     /// the environment, so keep it infrequent.
     private let environmentRefreshHours: Float = 0.25
+    /// Equirect width of the IBL map (height is half); lowered by the thermal governor.
+    private(set) var reflectionResolution: Int
 
     /// Direction the key light (sun / moon) travels this frame; shadows fall this way.
     private(set) var lightTravel = SIMD3<Float>(0, -1, 0)
     /// 0 … 1 around sunset and dusk (≈ 18:30 – 21:00): lifts exposure and shadow fill.
     private(set) var duskLift: Float = 0
+    /// 0 … 1 around golden hour and sunset: humid haze.
+    private(set) var goldenHour: Float = 0
+
+    // Last values pushed to SceneKit (colours are rebuilt only when these move).
+    private var appliedKey = SIMD4<Float>(repeating: -1)
+    private var appliedShadow: Float = -1
+    private var appliedAmbient = SIMD4<Float>(repeating: -1)
+    private var appliedSky = SIMD4<Float>(repeating: -1)
+    private var appliedFog = SIMD3<Float>(repeating: -1)
 
     init(scene: SCNScene, settings: RenderSettings, timeOfDay: TimeOfDay) {
         self.scene = scene
         self.settings = settings
         self.timeOfDay = timeOfDay
+        reflectionResolution = settings.iblResolution
 
         sun = EnvironmentController.makeSunNode(settings: settings)
         fill = EnvironmentController.makeFillNode()
+        skyFill = EnvironmentController.makeSkyFillNode()
         skyDome = settings.proceduralSky ? SkyDome(timeOfDay: timeOfDay) : nil
 
         scene.rootNode.addChildNode(sun)
         scene.rootNode.addChildNode(fill)
+        scene.rootNode.addChildNode(skyFill)
         if let skyDome { scene.rootNode.addChildNode(skyDome.node) }
 
         scene.fogStartDistance = CGFloat(settings.fogStart)
         scene.fogEndDistance = CGFloat(settings.fogEnd)
-        scene.fogDensityExponent = 1.4
+        scene.fogDensityExponent = 1.2
 
         // First environment synchronously so the first frame is lit correctly.
         let state = timeOfDay.state()
@@ -94,18 +120,38 @@ final class EnvironmentController {
         }
     }
 
+    /// Thermal budget: IBL map width and sky cloud detail. A new width is used
+    /// from the next refresh, which is requested straight away.
+    func applyReflectionBudget(resolution: Int, cloudOctaves: Int) {
+        timeOfDay.setCloudOctaves(cloudOctaves)
+        let clamped = min(max(resolution, 64), 1024)
+        guard clamped != reflectionResolution else { return }
+        reflectionResolution = clamped
+        lastEnvironmentHour = -100
+    }
+
     // MARK: - Lights, fog
 
     private func apply(_ state: TimeOfDay.State) {
         let palette = state.palette
         let hour = state.hour
         duskLift = TimeOfDay.smoothstep(18.3, 19.2, hour) * (1 - TimeOfDay.smoothstep(20.4, 21.2, hour))
+        goldenHour = TimeOfDay.smoothstep(16.6, 17.8, hour) * (1 - TimeOfDay.smoothstep(19.6, 20.4, hour))
+
+        // Key light.
         if let light = sun.light {
-            light.color = ProceduralTextures.color(state.lightColor)
-            light.intensity = CGFloat(state.lightIntensity)
+            let key = SIMD4<Float>(state.lightColor, state.lightIntensity)
+            if changed(key, appliedKey, colorTolerance: 0.004, scalarTolerance: 2) {
+                appliedKey = key
+                light.color = ProceduralTextures.color(state.lightColor)
+                light.intensity = CGFloat(state.lightIntensity)
+            }
             // Shadow opacity: softer at dusk so shaded cars / roads don't crush to black.
             let opacity = 0.3 + 0.32 * state.sunVisibility * (1 - 0.35 * duskLift)
-            light.shadowColor = UIColor(white: 0, alpha: CGFloat(opacity))
+            if abs(opacity - appliedShadow) > 0.004 {
+                appliedShadow = opacity
+                light.shadowColor = UIColor(white: 0, alpha: CGFloat(opacity))
+            }
         }
         // Windows, neon and lamps come up as the sun goes down.
         let darkness = 1 - TimeOfDay.smoothstep(-0.03, 0.14, state.toSun.y)
@@ -115,15 +161,51 @@ final class EnvironmentController {
         lightTravel = travel
         let up: SIMD3<Float> = abs(travel.y) > 0.98 ? SIMD3<Float>(0, 0, -1) : SIMD3<Float>(0, 1, 0)
         sun.simdLook(at: sun.simdPosition + travel, up: up, localFront: SIMD3<Float>(0, 0, -1))
+        // Wet-road streak: the key light, scaled to emission units (≈ lux / 1000).
+        AsphaltSurfaceShader.setLight(towardLight: -travel, color: state.lightColor * (state.lightIntensity / 1000 * 1.3))
 
-        if let light = fill.light {
-            light.color = ProceduralTextures.color(palette.ambient)
-            light.intensity = CGFloat(palette.ambientIntensity)
+        // Hemisphere fill: cool sky from above (tilted to the shaded side) and a
+        // warmer, dimmer flat bounce.
+        let cool = simd_mix(palette.zenith * 2.2, SIMD3<Float>(0.55, 0.66, 0.95), SIMD3<Float>(repeating: 0.55))
+        let skyColor = simd_clamp(cool, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+        let sky = SIMD4<Float>(skyColor, palette.ambientIntensity * 0.85)
+        if let light = skyFill.light, changed(sky, appliedSky, colorTolerance: 0.004, scalarTolerance: 1) {
+            appliedSky = sky
+            light.color = ProceduralTextures.color(skyColor)
+            light.intensity = CGFloat(sky.w)
+        }
+        var away = SIMD3<Float>(-state.toSun.x, 0, -state.toSun.z)
+        away = simd_length_squared(away) > 1e-6 ? simd_normalize(away) : SIMD3<Float>(0, 0, 1)
+        // Shines down and toward the side facing away from the sun (≈ 35° off vertical).
+        let skyTravel = simd_normalize(SIMD3<Float>(0, -1, 0) * 0.82 - away * 0.57)
+        skyFill.simdLook(at: skyFill.simdPosition + skyTravel, up: SIMD3<Float>(0, 0, -1),
+                         localFront: SIMD3<Float>(0, 0, -1))
+
+        let bounceColor = simd_mix(palette.ambient, palette.ground * 1.6 + SIMD3<Float>(0.08, 0.06, 0.04),
+                                   SIMD3<Float>(repeating: 0.35))
+        let bounce = SIMD4<Float>(simd_clamp(bounceColor, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)),
+                                  palette.ambientIntensity * 0.6)
+        if let light = fill.light, changed(bounce, appliedAmbient, colorTolerance: 0.004, scalarTolerance: 1) {
+            appliedAmbient = bounce
+            light.color = ProceduralTextures.color(SIMD3<Float>(bounce.x, bounce.y, bounce.z))
+            light.intensity = CGFloat(bounce.w)
         }
 
-        // Haze takes the horizon colour so terrain dissolves into the sky.
-        scene.fogColor = ProceduralTextures.color(palette.horizon)
+        // Humid haze: nearer and faster-rising around golden hour, tinted by the low sun.
+        let humid = goldenHour * state.sunVisibility
+        scene.fogStartDistance = CGFloat(settings.fogStart * (1 - 0.4 * humid))
+        scene.fogDensityExponent = CGFloat(1.2 - 0.3 * humid)
+        let haze = simd_mix(palette.horizon, palette.sun, SIMD3<Float>(repeating: 0.22 * humid))
+        if simd_distance(haze, appliedFog) > 0.004 {
+            appliedFog = haze
+            scene.fogColor = ProceduralTextures.color(haze)
+        }
         scene.lightingEnvironment.intensity = CGFloat(palette.iblIntensity)
+    }
+
+    private func changed(_ a: SIMD4<Float>, _ b: SIMD4<Float>, colorTolerance: Float, scalarTolerance: Float) -> Bool {
+        simd_distance(SIMD3<Float>(a.x, a.y, a.z), SIMD3<Float>(b.x, b.y, b.z)) > colorTolerance
+            || abs(a.w - b.w) > scalarTolerance
     }
 
     // MARK: - Image-based lighting
@@ -137,7 +219,7 @@ final class EnvironmentController {
         guard !alreadyBusy else { return }
         lastEnvironmentHour = state.hour
 
-        let width = settings.iblResolution
+        let width = reflectionResolution
         let wantsBackground = skyDome == nil
         iblQueue.async { [weak self] in
             let image = ProceduralTextures.environmentSky(palette: state.palette, toSun: state.toSun,
@@ -153,7 +235,7 @@ final class EnvironmentController {
     }
 
     private func makeEnvironmentImage(for state: TimeOfDay.State) -> UIImage? {
-        let width = skyDome == nil ? settings.iblResolution * 2 : settings.iblResolution
+        let width = skyDome == nil ? reflectionResolution * 2 : reflectionResolution
         return ProceduralTextures.environmentSky(palette: state.palette, toSun: state.toSun,
                                                  sunVisibility: state.sunVisibility,
                                                  width: width, height: width / 2)
@@ -203,11 +285,24 @@ final class EnvironmentController {
     private static func makeFillNode() -> SCNNode {
         let light = SCNLight()
         light.type = .ambient
-        light.intensity = 220
+        light.intensity = 140
+
+        let node = SCNNode()
+        node.name = "GroundBounce"
+        node.light = light
+        return node
+    }
+
+    private static func makeSkyFillNode() -> SCNNode {
+        let light = SCNLight()
+        light.type = .directional
+        light.intensity = 200
+        light.castsShadow = false
 
         let node = SCNNode()
         node.name = "SkyFill"
         node.light = light
+        node.simdPosition = SIMD3<Float>(0, 80, 0)
         return node
     }
 }

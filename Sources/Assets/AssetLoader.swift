@@ -106,6 +106,9 @@ final class AssetLoader: @unchecked Sendable {
         if let walkFile = spec.walkAnimationFile {
             clips[.walk] = attachClip(.walk, file: walkFile, to: content, assets: assets)
         }
+        if let jogFile = spec.jogAnimationFile {
+            clips[.jog] = attachClip(.jog, file: jogFile, to: content, assets: assets)
+        }
         if let sprintFile = spec.sprintAnimationFile {
             clips[.sprint] = attachClip(.sprint, file: sprintFile, to: content, assets: assets)
         }
@@ -119,8 +122,8 @@ final class AssetLoader: @unchecked Sendable {
             spec.height / max(bounds.size.y, 0.01)
         }
         normalized.node.name = "CharacterModel"
-        return CharacterAsset(node: normalized.node, clips: clips,
-                              walkClipSpeed: spec.walkClipSpeed, sprintClipSpeed: spec.sprintClipSpeed)
+        return CharacterAsset(node: normalized.node, clips: clips, walkClipSpeed: spec.walkClipSpeed,
+                              jogClipSpeed: spec.jogClipSpeed, sprintClipSpeed: spec.sprintClipSpeed)
     }
 
     private func embeddedPlayers(in root: SCNNode) -> [SCNAnimationPlayer] {
@@ -212,8 +215,12 @@ final class AssetLoader: @unchecked Sendable {
                     let wheelSoup = TriangleSoup()
                     wheelSoup.collect(node, in: wrapper)
                     let bounds = wheelSoup.bounds()
+                    let all = Array(0..<wheelSoup.triangleCount)
+                    let tuned = VehicleMaterials.tune(wheelSoup.materials, areas: wheelSoup.materialAreas(of: all),
+                                                      wheel: true)
                     wheelParts.append(WheelPart(
-                        geometry: wheelSoup.makeGeometry(transform: Transform3D.translation(-bounds.center)),
+                        geometry: wheelSoup.makeGeometry(transform: Transform3D.translation(-bounds.center),
+                                                         materialMap: { tuned[ObjectIdentifier($0)] ?? $0 }),
                         center: bounds.center, radius: max(bounds.size.y, bounds.size.z) / 2))
                 }
                 nodes.forEach { $0.removeFromParentNode() }
@@ -234,10 +241,14 @@ final class AssetLoader: @unchecked Sendable {
             // Most downloaded cars merge all four tyres into the body meshes: split geometrically.
             if let split = MeshSplitter.findWheels(in: soup) {
                 bodyTriangles = split.body
+                let wheelTriangles = split.wheels.flatMap { $0.triangles }
+                let tunedWheels = VehicleMaterials.tune(soup.materials, areas: soup.materialAreas(of: wheelTriangles),
+                                                        wheel: true)
                 for wheel in split.wheels {
                     wheelParts.append(WheelPart(
                         geometry: soup.makeGeometry(triangles: wheel.triangles,
-                                                    transform: Transform3D.translation(-wheel.center)),
+                                                    transform: Transform3D.translation(-wheel.center),
+                                                    materialMap: { tunedWheels[ObjectIdentifier($0)] ?? $0 }),
                         center: wheel.center, radius: wheel.radius))
                 }
             } else {
@@ -251,7 +262,10 @@ final class AssetLoader: @unchecked Sendable {
 
         let body = SCNNode()
         body.name = "VehicleBody"
-        if let geometry = soup.makeGeometry(triangles: bodyTriangles, transform: recentre) {
+        // Clear-coated paint, Fresnel glass, chrome, rubber, trim and lamps (see VehicleMaterials).
+        let tunedBody = VehicleMaterials.tune(soup.materials, areas: soup.materialAreas(of: bodyTriangles), wheel: false)
+        if let geometry = soup.makeGeometry(triangles: bodyTriangles, transform: recentre,
+                                            materialMap: { tunedBody[ObjectIdentifier($0)] ?? $0 }) {
             let node = SCNNode(geometry: geometry)
             node.castsShadow = true
             body.addChildNode(node)

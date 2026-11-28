@@ -4,12 +4,23 @@ import simd
 
 /// The on-foot character: a dynamic capsule collider with a simple visual.
 ///
-/// `node` carries the physics body and never rotates (angular motion is locked);
-/// the child `visual` node turns to face the movement direction. The visor marks
-/// the front (local +Z).
+/// `node` carries the physics body and never rotates (angular motion is locked).
+/// Below it: `visual` turns to face the movement direction, and `leanNode`
+/// (pivoting at the feet) banks into turns and leans with acceleration. The
+/// visor marks the front (local +Z).
+///
+/// Secondary motion:
+/// - procedural walk when the model has no walk / run clips: step cadence
+///   matched to ground speed (≈ 1.5 → 3 steps/s), bob and sway that grow with speed
+/// - `footstepBob` for the camera's subtle footstep micro-bob, in step with the walk
+/// - head (and a little of the upper spine) turn toward where the camera looks,
+///   through world-space orientation constraints on the rig's bones, so it
+///   works whatever the bones' local axes are (skipped if the rig has no head bone)
+/// - scripted moves (no physics) for climbing into and out of cars
 final class PlayerAvatar {
     let node = SCNNode()
     private let visual = SCNNode()
+    private let leanNode = SCNNode()
     /// Capsule + visor shown until (or unless) a character model is attached.
     private var placeholderParts: [SCNNode] = []
     private var animator: CharacterAnimator?
@@ -18,11 +29,23 @@ final class PlayerAvatar {
     private var proceduralWalk = false
     private var walkPhase: Float = 0
     private var bobAmount: Float = 0
+    private var roll: Float = 0
+    private var pitch: Float = 0
+    private let look = LookState()
 
     let radius: Float = 0.35
     let height: Float = 1.8
     var halfHeight: Float { height / 2 }
     let mass: CGFloat = 80
+
+    /// Vertical (y) and sideways (x) camera offset for the footstep micro-bob, metres.
+    private(set) var footstepBob = SIMD2<Float>(0, 0)
+
+    /// Shared with the bone constraints (render thread only).
+    private final class LookState {
+        var spineYaw: Float = 0
+        var headYaw: Float = 0
+    }
 
     init() {
         node.name = "Player"
@@ -31,15 +54,19 @@ final class PlayerAvatar {
         capsule.firstMaterial = WorldBuilder.pbrMaterial(UIColor(red: 0.2, green: 0.55, blue: 0.95, alpha: 1),
                                                          roughness: 0.5)
         let capsuleNode = SCNNode(geometry: capsule)
-        visual.addChildNode(capsuleNode)
+        capsuleNode.simdPosition = SIMD3<Float>(0, halfHeight, 0)
+        leanNode.addChildNode(capsuleNode)
 
         let visor = SCNNode(geometry: SCNBox(width: 0.42, height: 0.14, length: 0.16, chamferRadius: 0.05))
         visor.geometry?.firstMaterial = WorldBuilder.pbrMaterial(UIColor(white: 0.08, alpha: 1),
                                                                  roughness: 0.2, metalness: 0.6)
-        visor.simdPosition = SIMD3<Float>(0, 0.55, radius - 0.04)
-        visual.addChildNode(visor)
+        visor.simdPosition = SIMD3<Float>(0, halfHeight + 0.55, radius - 0.04)
+        leanNode.addChildNode(visor)
         placeholderParts = [capsuleNode, visor]
 
+        // Lean pivots at the feet.
+        leanNode.simdPosition = SIMD3<Float>(0, -halfHeight, 0)
+        visual.addChildNode(leanNode)
         node.addChildNode(visual)
         node.physicsBody = makeBody()
     }
@@ -51,32 +78,40 @@ final class PlayerAvatar {
         placeholderParts = []
 
         let model = character.node
-        model.simdPosition = SIMD3<Float>(0, -halfHeight, 0)
+        model.simdPosition = .zero
         model.enumerateHierarchy { child, _ in child.castsShadow = true }
-        visual.addChildNode(model)
+        leanNode.addChildNode(model)
         self.model = model
         animator = CharacterAnimator(asset: character)
-        proceduralWalk = (character.clips[.walk] ?? []).isEmpty
+        proceduralWalk = (character.clips[.walk] ?? []).isEmpty && (character.clips[.jog] ?? []).isEmpty
+        installLookConstraints(in: model)
     }
 
-    /// Drives idle / walk / sprint blending (no-op without a character model).
+    /// Drives the locomotion blend (or the procedural walk) and the footstep bob.
     func updateAnimation(groundSpeed: Float, isSprinting: Bool, isGrounded: Bool, deltaTime: Float) {
         animator?.update(groundSpeed: groundSpeed, isSprinting: isSprinting,
                          isGrounded: isGrounded, deltaTime: deltaTime)
-        if proceduralWalk { updateProceduralWalk(groundSpeed: groundSpeed, isGrounded: isGrounded, deltaTime: deltaTime) }
+        updateWalkCycle(groundSpeed: groundSpeed, isGrounded: isGrounded, deltaTime: deltaTime)
     }
 
-    /// Stand-in locomotion for models that only ship an idle clip: a step bob,
-    /// a forward lean that grows with speed and a slight side-to-side sway.
-    private func updateProceduralWalk(groundSpeed: Float, isGrounded: Bool, deltaTime: Float) {
-        guard let model else { return }
+    /// Step cadence from speed (≈ 1.5 steps/s strolling, ≈ 3 sprinting): drives the
+    /// procedural walk for models without clips, and the camera bob either way.
+    private func updateWalkCycle(groundSpeed: Float, isGrounded: Bool, deltaTime: Float) {
         let target: Float = isGrounded ? min(groundSpeed / 6, 1) : 0
         bobAmount += (target - bobAmount) * smoothingFactor(8, deltaTime)
-        // About 1.8 steps per second at walking pace, faster when sprinting.
-        walkPhase = (walkPhase + deltaTime * (5 + groundSpeed * 1.6)).truncatingRemainder(dividingBy: 2 * Float.pi)
-        let bob = abs(sin(walkPhase)) * 0.07 * bobAmount
-        model.simdPosition = SIMD3<Float>(0, -halfHeight + bob, 0)
-        model.simdEulerAngles = SIMD3<Float>(0.18 * bobAmount, 0, sin(walkPhase) * 0.05 * bobAmount)
+        let stepsPerSecond = 1.45 + 0.27 * groundSpeed
+        // One phase cycle (2π) = two steps.
+        walkPhase = (walkPhase + deltaTime * stepsPerSecond * Float.pi).truncatingRemainder(dividingBy: 2 * Float.pi)
+        let moving = bobAmount > 0.02
+        footstepBob = moving
+            ? SIMD2<Float>(sin(walkPhase) * 0.012 * bobAmount, -abs(sin(walkPhase)) * 0.045 * bobAmount)
+            : .zero
+
+        guard proceduralWalk, let model else { return }
+        let bob = abs(sin(walkPhase)) * (0.035 + 0.04 * bobAmount) * bobAmount
+        model.simdPosition = SIMD3<Float>(0, bob, 0)
+        model.simdEulerAngles = SIMD3<Float>(0.05 * bobAmount, sin(walkPhase) * 0.03 * bobAmount,
+                                             sin(walkPhase) * 0.045 * bobAmount)
     }
 
     /// Rotates the visual to face `heading` (radians about +Y; 0 faces +Z).
@@ -84,10 +119,31 @@ final class PlayerAvatar {
         visual.simdEulerAngles = SIMD3<Float>(0, heading, 0)
     }
 
+    /// Whole-body lean from the feet: `roll` > 0 tips toward the character's
+    /// right, `pitch` > 0 leans forward. Smoothed here.
+    func setLean(roll targetRoll: Float, pitch targetPitch: Float, deltaTime: Float) {
+        roll += (targetRoll - roll) * smoothingFactor(8, deltaTime)
+        pitch += (targetPitch - pitch) * smoothingFactor(6, deltaTime)
+        leanNode.simdOrientation = simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
+            * simd_quatf(angle: roll, axis: SIMD3<Float>(0, 0, 1))
+    }
+
+    /// Head-turn toward the camera's view (radians relative to the body; clamped).
+    func setLook(yaw: Float, deltaTime: Float) {
+        let target = abs(yaw) > 1.95 ? 0 : clamp(yaw, -1.2 ... 1.2)        // never past the shoulder
+        let blended = look.headYaw + look.spineYaw
+        let next = blended + (target - blended) * smoothingFactor(5, deltaTime)
+        look.spineYaw = next * 0.35
+        look.headYaw = next * 0.65
+    }
+
+    // MARK: - Physics on / off
+
     /// Hides the character and removes it from the physics simulation (e.g. while driving).
     func deactivate() {
         node.physicsBody = nil
         node.isHidden = true
+        visual.opacity = 1
     }
 
     /// Places the character at `position` and puts it back into the simulation.
@@ -95,8 +151,25 @@ final class PlayerAvatar {
         node.physicsBody = nil
         node.simdWorldPosition = position
         node.isHidden = false
+        visual.opacity = 1
         node.physicsBody = makeBody()
     }
+
+    /// Takes the character out of physics and shows it, for a scripted move
+    /// (stepping into / out of a car). Position it with `setScriptedPosition`.
+    func beginScriptedMove(at position: SIMD3<Float>, opacity: CGFloat) {
+        node.physicsBody = nil
+        node.simdWorldPosition = position
+        node.isHidden = false
+        visual.opacity = opacity
+    }
+
+    func setScriptedPosition(_ position: SIMD3<Float>, opacity: CGFloat) {
+        node.simdWorldPosition = position
+        visual.opacity = opacity
+    }
+
+    var worldPosition: SIMD3<Float> { node.presentation.simdWorldPosition }
 
     private func makeBody() -> SCNPhysicsBody {
         let shape = SCNPhysicsShape(geometry: SCNCapsule(capRadius: CGFloat(radius), height: CGFloat(height)),
@@ -115,5 +188,49 @@ final class PlayerAvatar {
         body.collisionBitMask = PhysicsCategory.world | PhysicsCategory.vehicle | PhysicsCategory.pedestrian
         body.contactTestBitMask = 0
         return body
+    }
+
+    // MARK: - Head look
+
+    /// Finds the head and upper-spine bones by name and adds world-space twist
+    /// constraints (applied after the animation, about world up).
+    private func installLookConstraints(in model: SCNNode) {
+        var head: SCNNode?
+        var spine: SCNNode?
+        var spineRank = -1
+        model.enumerateHierarchy { node, _ in
+            guard let name = node.name?.lowercased(), node.geometry == nil else { return }
+            if name.contains("end") || name.contains("top") || name.contains("eye") { return }
+            if head == nil, name.hasSuffix("head") || name == "head" || name.hasSuffix(":head") || name.hasSuffix("_head") {
+                head = node
+            }
+            // Prefer the highest spine segment (spine2 > spine1 > spine), or the chest.
+            if name.contains("spine") || name.contains("chest") {
+                let rank = name.contains("chest") ? 9 : (Int(String(name.last ?? "0")) ?? 0)
+                if rank > spineRank {
+                    spineRank = rank
+                    spine = node
+                }
+            }
+        }
+        let state = look
+        func twist(_ yaw: @escaping () -> Float) -> SCNTransformConstraint {
+            SCNTransformConstraint.orientationConstraint(inWorldSpace: true) { _, orientation in
+                let angle = yaw()
+                guard abs(angle) > 0.0005 else { return orientation }
+                let current = simd_quatf(ix: orientation.x, iy: orientation.y, iz: orientation.z, r: orientation.w)
+                let turned = simd_quatf(angle: angle, axis: SIMD3<Float>(0, 1, 0)) * current
+                return SCNQuaternion(x: turned.imag.x, y: turned.imag.y, z: turned.imag.z, w: turned.real)
+            }
+        }
+        if let spine {
+            spine.constraints = (spine.constraints ?? []) + [twist { state.spineYaw }]
+        }
+        if let head {
+            head.constraints = (head.constraints ?? []) + [twist { state.headYaw }]
+        }
+        #if DEBUG
+        print("[Avatar] look constraints: head \(head?.name ?? "none"), spine \(spine?.name ?? "none")")
+        #endif
     }
 }

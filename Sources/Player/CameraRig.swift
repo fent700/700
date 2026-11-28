@@ -13,6 +13,11 @@ import simd
 /// is in the way the boom shortens at once to stay in front of it, then eases back
 /// out when the view clears, so the camera never ends up inside geometry.
 ///
+/// Tracking: the focus follows the target on a critically damped spring
+/// (`followSmoothTime`, softer `verticalSmoothTime`), so it lags a touch
+/// behind sudden moves and never overshoots; `offset` (footstep bob) is added
+/// on top, unsmoothed. FOV widens with speed.
+///
 /// Auto-recentre: after `autoAlignDelay` seconds without manual look input the
 /// yaw (and pitch, if given) follow a critically damped spring toward the
 /// requested angle, so after a turn the camera swings round and settles behind
@@ -36,6 +41,8 @@ final class CameraRig {
     /// Boom length actually used this frame (≤ `distance` when obstructed).
     private(set) var clearDistance: Float
     private var focus: SIMD3<Float>
+    private var focusVelocity = SIMD3<Float>(repeating: 0)
+    private var offset = SIMD3<Float>(repeating: 0)
     private var fieldOfView: Float = CameraRig.defaultFieldOfView
     private var timeSinceLook: Float = 100
     private var yawVelocity: Float = 0
@@ -44,7 +51,9 @@ final class CameraRig {
     var baseFieldOfView: Float = CameraRig.defaultFieldOfView
     /// Extra degrees of FOV at full speed (see `update`'s `fovBoost`).
     var maxFieldOfViewBoost: Float = 20
-    var followSharpness: Float = 12
+    /// Spring-lag (s) of the focus horizontally / vertically.
+    var followSmoothTime: Float = 0.07
+    var verticalSmoothTime: Float = 0.15
     var distanceSharpness: Float = 4
     var fieldOfViewSharpness: Float = 3
     /// Seconds without manual look input before auto-align kicks in.
@@ -69,17 +78,23 @@ final class CameraRig {
         camera.zNear = 0.1
         camera.zFar = 900
         if RenderSettings.current.hdrAndBloom {
-            // HDR so emissive neon / street lamps bloom; mild vignette and saturation.
+            // HDR so emissive neon / street lamps / the sun's road streak bloom
+            // (subtle: only properly bright things cross the threshold), then the
+            // ACES-inspired filmic grade (ColorGrading) for contrast and roll-off.
             camera.wantsHDR = true
             camera.wantsExposureAdaptation = false
             camera.exposureOffset = -0.15
-            camera.bloomIntensity = 0.55
-            camera.bloomThreshold = 0.9
-            camera.bloomBlurRadius = 10
+            camera.bloomIntensity = 0.42
+            camera.bloomThreshold = 1.0
+            camera.bloomBlurRadius = 12
             camera.vignettingPower = 0.7
-            camera.vignettingIntensity = 0.3
-            camera.saturation = 1.12
-            camera.contrast = 0.08
+            camera.vignettingIntensity = 0.28
+            camera.saturation = 1.04
+            camera.contrast = 0
+            if let lut = ColorGrading.filmic() {
+                camera.colorGrading.contents = lut
+                camera.colorGrading.intensity = 1
+            }
         }
         cameraNode.camera = camera
         cameraNode.name = "PlayerCamera"
@@ -107,12 +122,28 @@ final class CameraRig {
     ///   - alignSmoothTime: roughly how long (s) the recentre takes; smaller is snappier.
     ///   - alignPitch: optional resting pitch to ease back to while aligning.
     ///   - fovBoost: 0 ... 1, scales `maxFieldOfViewBoost` (speed effect).
+    ///   - offset: world-space offset added after smoothing (footstep micro-bob).
     func update(deltaTime: Float, target: SIMD3<Float>, distance desiredDistance: Float,
-                alignYaw: Float?, alignSmoothTime: Float = 0.6, alignPitch: Float? = nil, fovBoost: Float) {
+                alignYaw: Float?, alignSmoothTime: Float = 0.6, alignPitch: Float? = nil, fovBoost: Float,
+                offset newOffset: SIMD3<Float> = .zero) {
         let dt = max(deltaTime, 0)
         timeSinceLook += dt
 
-        focus += (target - focus) * smoothingFactor(followSharpness, dt)
+        if dt > 0 {
+            let horizontal = smoothDamp(current: SIMD2<Float>(focus.x, focus.z), target: SIMD2<Float>(target.x, target.z),
+                                        velocity: SIMD2<Float>(focusVelocity.x, focusVelocity.z),
+                                        smoothTime: followSmoothTime, dt: dt)
+            let vertical = smoothDamp(current: SIMD2<Float>(focus.y, 0), target: SIMD2<Float>(target.y, 0),
+                                      velocity: SIMD2<Float>(focusVelocity.y, 0), smoothTime: verticalSmoothTime, dt: dt)
+            focus = SIMD3<Float>(horizontal.value.x, vertical.value.x, horizontal.value.y)
+            focusVelocity = SIMD3<Float>(horizontal.velocity.x, vertical.velocity.x, horizontal.velocity.y)
+            // A teleport (respawn, entering a far car) shouldn't swing the camera across the map.
+            if simd_distance(focus, target) > 25 {
+                focus = target
+                focusVelocity = .zero
+            }
+        }
+        offset = newOffset
         distance += (desiredDistance - distance) * smoothingFactor(distanceSharpness, dt)
 
         if let alignYaw, timeSinceLook > autoAlignDelay, dt > 0 {
@@ -132,6 +163,18 @@ final class CameraRig {
         applyTransform()
     }
 
+    /// Critically damped spring (SmoothDamp) on a 2D value.
+    private func smoothDamp(current: SIMD2<Float>, target: SIMD2<Float>, velocity: SIMD2<Float>,
+                            smoothTime: Float, dt: Float) -> (value: SIMD2<Float>, velocity: SIMD2<Float>) {
+        let omega = 2 / max(smoothTime, 0.01)
+        let x = omega * dt
+        let decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+        let change = current - target
+        let temp = (velocity + omega * change) * dt
+        let newVelocity = (velocity - omega * temp) * decay
+        return (target + (change + temp) * decay, newVelocity)
+    }
+
     /// Critically damped spring on an angle (Unity-style SmoothDamp, wrap-aware).
     private func smoothDampAngle(current: Float, target: Float, smoothTime: Float, dt: Float) -> Float {
         let omega = 2 / max(smoothTime, 0.05)
@@ -149,8 +192,9 @@ final class CameraRig {
         var allowed = distance
         if let obstructionTest {
             let direction = boomDirection()
-            let wanted = focus + direction * distance
-            if let fraction = obstructionTest(focus, wanted) {
+            let pivot = focus + offset
+            let wanted = pivot + direction * distance
+            if let fraction = obstructionTest(pivot, wanted) {
                 allowed = max(minimumDistance, distance * min(max(fraction, 0), 1) - 0.08)
             }
         }
@@ -170,7 +214,7 @@ final class CameraRig {
     }
 
     private func applyTransform() {
-        rootNode.simdPosition = focus
+        rootNode.simdPosition = focus + offset
         rootNode.simdEulerAngles = SIMD3<Float>(0, yaw, 0)
         pitchNode.simdEulerAngles = SIMD3<Float>(pitch, 0, 0)
         cameraNode.simdPosition = SIMD3<Float>(0, 0, clearDistance)

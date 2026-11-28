@@ -159,6 +159,18 @@ final class TriangleSoup {
     }
 
     /// Distinct vertex indices used by `triangles`.
+    /// Surface area (in the soup's units²) covered by each material slot within `triangles`.
+    func materialAreas(of triangles: [Int]) -> [Float] {
+        var areas = [Float](repeating: 0, count: materials.count)
+        for t in triangles {
+            let a = positions[Int(indices[t * 3])], b = positions[Int(indices[t * 3 + 1])]
+            let c = positions[Int(indices[t * 3 + 2])]
+            let slot = Int(triangleMaterial[t])
+            if slot < areas.count { areas[slot] += simd_length(simd_cross(b - a, c - a)) * 0.5 }
+        }
+        return areas
+    }
+
     func vertices(of triangles: [Int]) -> [Int] {
         var seen = Set<UInt32>()
         var result: [Int] = []

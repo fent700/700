@@ -91,6 +91,10 @@ final class LODMaterials: @unchecked Sendable {
             copy.normal.intensity = material.normal.intensity * 0.5
             copy.shaderModifiers = material.shaderModifiers
             AsphaltSurfaceShader.copyArguments(from: material, to: copy)
+            if material.shaderModifiers?[.fragment] == VehicleShaders.glass,
+               let opacity = material.value(forKey: VehicleShaders.glassOpacityKey) {
+                copy.setValue(opacity, forKey: VehicleShaders.glassOpacityKey)
+            }
             NightLights.shared.registerCopy(copy, of: material)
             midCache[key] = copy
             retained.append(material)
@@ -110,6 +114,11 @@ final class LODMaterials: @unchecked Sendable {
             copy.clearCoatNormal.contents = nil
             copy.ambientOcclusion.contents = nil
             copy.displacement.contents = nil
+            if material.shaderModifiers?[.fragment] == VehicleShaders.glass {
+                // Far glass: opaque dark tint, no Fresnel pass.
+                copy.writesToDepthBuffer = true
+                copy.blendMode = .replace
+            }
             copy.shaderModifiers = nil
             copy.roughness.contents = NSNumber(value: LODMaterials.scalar(material.roughness, default: 0.7))
             copy.metalness.contents = NSNumber(value: LODMaterials.scalar(material.metalness, default: 0))

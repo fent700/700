@@ -6,7 +6,11 @@
 //  - time-of-day colour gradient (zenith → horizon → below-horizon haze)
 //  - atmospheric sun scattering: Henyey–Greenstein Mie lobe + Rayleigh term
 //  - sun disk that blooms in the HDR camera
-//  - two layers of scrolling fbm value-noise clouds, lit toward the sun
+//  - three cloud layers (cumulus, detail, high cirrus) of scrolling fbm value
+//    noise with light-path self-shadowing: a second density sample toward the
+//    sun darkens thick cores and lets thin edges glow when backlit (silver
+//    lining), plus a forward-scattering lobe through the clouds near the sun
+//  - fbm octave count comes from the uniforms (thermal governor: 5 → 3 → 2)
 //  - hashed stars at night
 //  Uniforms arrive in `sky` via SCNProgram.handleBinding(ofBufferNamed: "sky", ...).
 //
@@ -38,7 +42,7 @@ struct GDASkyUniforms {
     float4 cloudLit;    // w: coverage
     float4 cloudShade;  // w: opacity
     float4 params;      // x time, y cloud speed, z stars, w mie strength
-    float4 shaping;     // x horizon sharpness, y exposure
+    float4 shaping;     // x horizon sharpness, y exposure, z fbm octaves
 };
 
 static float gda_hash(float2 p) {
@@ -56,15 +60,18 @@ static float gda_noise(float2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-static float gda_fbm(float2 p) {
+static float gda_fbm(float2 p, int octaves) {
     float sum = 0.0;
     float amplitude = 0.5;
-    for (int octave = 0; octave < 4; octave++) {
+    float norm = 0.0;
+    for (int octave = 0; octave < octaves; octave++) {
         sum += amplitude * gda_noise(p);
+        norm += amplitude;
         p = p * 2.03 + float2(17.1, 9.2);
         amplitude *= 0.5;
     }
-    return sum;
+    // Normalised so fewer octaves (thermal step-down) keep the same coverage.
+    return sum / max(norm, 0.0001) * 0.9375;
 }
 
 vertex GDASkyVertexOut gda_skyVertex(GDASkyVertexIn in [[stage_in]],
@@ -112,19 +119,40 @@ fragment half4 gda_skyFragment(GDASkyVertexOut in [[stage_in]],
         color += float3(star * sky.params.z * above);
     }
 
-    // Two scrolling cloud layers projected onto a flat sky plane.
+    // Cloud layers projected onto flat sky planes at different heights.
     if (up > 0.0) {
-        float2 uv = dir.xz / (up + 0.12) * 0.7;
+        int octaves = clamp(int(sky.shaping.z + 0.5), 1, 6);
         float t = sky.params.x * sky.params.y;
-        float layerA = gda_fbm(uv + float2(t, t * 0.35));
-        float layerB = gda_fbm(uv * 2.4 + float2(-t * 1.6, t * 0.8));
-        float shape = layerA * 0.7 + layerB * 0.3;
         float coverage = sky.cloudLit.w;
-        float density = saturate((shape - (1.0 - coverage)) / max(coverage * 0.6, 0.05));
-        density *= smoothstep(0.02, 0.22, up);
+        float horizonFade = smoothstep(0.02, 0.22, up);
         float towardSun = saturate(cosTheta * 0.5 + 0.5);
-        float3 cloud = mix(sky.cloudShade.rgb, sky.cloudLit.rgb, towardSun * 0.6 + 0.4 * (1.0 - layerB));
-        cloud += sky.sunColor.rgb * pow(towardSun, 8.0) * 0.6 * sunVisible;   // silver lining
+        // Sun direction across the cloud plane (for the light-path sample).
+        float2 sunStep = toSun.xz / max(length(toSun.xz), 0.001) * 0.18;
+
+        // High cirrus: thin, stretched, fast; drawn first (furthest).
+        float2 cirrusUV = dir.xz / (up + 0.05) * float2(0.25, 1.1);
+        float cirrus = gda_fbm(cirrusUV + float2(t * 2.2, t * 0.4), max(octaves - 1, 1));
+        float cirrusDensity = saturate((cirrus - 0.55) * 2.2) * horizonFade * 0.45;
+        float3 cirrusColor = mix(sky.cloudShade.rgb, sky.cloudLit.rgb, 0.75)
+            + sky.sunColor.rgb * pow(towardSun, 6.0) * 0.5 * sunVisible;
+        color = mix(color, cirrusColor, cirrusDensity * sky.cloudShade.w);
+
+        // Cumulus body + detail.
+        float2 uv = dir.xz / (up + 0.12) * 0.7;
+        float layerA = gda_fbm(uv + float2(t, t * 0.35), octaves);
+        float layerB = gda_fbm(uv * 2.4 + float2(-t * 1.6, t * 0.8), max(octaves - 1, 1));
+        float shape = layerA * 0.7 + layerB * 0.3;
+        float density = saturate((shape - (1.0 - coverage)) / max(coverage * 0.6, 0.05)) * horizonFade;
+
+        // Light path: how much cloud lies between this point and the sun.
+        float towardA = gda_fbm(uv + sunStep + float2(t, t * 0.35), max(octaves - 2, 1));
+        float pathDensity = saturate((towardA * 0.7 + layerB * 0.3 - (1.0 - coverage)) / max(coverage * 0.6, 0.05));
+        float lit = exp(-pathDensity * 2.2);
+        float3 cloud = mix(sky.cloudShade.rgb, sky.cloudLit.rgb, saturate(0.25 + 0.75 * lit));
+        // Backlit: thin edges near the sun glow (silver lining), thick cores stay dark.
+        float thin = 1.0 - density;
+        float forward = pow(towardSun, 10.0);
+        cloud += sky.sunColor.rgb * (forward * (0.35 + 1.4 * thin) * lit + pow(towardSun, 3.0) * 0.12) * sunVisible;
         color = mix(color, cloud, density * sky.cloudShade.w);
     }
 

@@ -44,10 +44,13 @@ struct CharacterAssetSpec {
     /// embedded in `modelFile` is used as idle.
     var idleAnimationFile: String? = nil
     var walkAnimationFile: String? = nil
+    var jogAnimationFile: String? = nil
     var sprintAnimationFile: String? = nil
     var height: Float = 1.8
     var yawOffsetDegrees: Float = 0
+    /// Ground speed (m/s) each clip was authored at; playback scales from these.
     var walkClipSpeed: Float = 1.6
+    var jogClipSpeed: Float = 3.4
     var sprintClipSpeed: Float = 5.5
 }
 

@@ -222,6 +222,8 @@ final class MaterialPalette {
         if render.asphaltShader {
             AsphaltSurfaceShader.apply(to: asphalt, wetness: 0.55)
             AsphaltSurfaceShader.apply(to: roadDamaged, wetness: 0.35)
+            // Paving dries faster: damp patches and the odd small puddle.
+            AsphaltSurfaceShader.apply(to: sidewalk, wetness: 0.22, puddleScale: 0.16)
         }
     }
 

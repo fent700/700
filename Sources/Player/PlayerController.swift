@@ -4,15 +4,36 @@ import simd
 
 /// Tunables for on-foot movement, vehicle interaction and the follow camera.
 struct PlayerTuning {
-    // Movement (m/s, m/s², 1/s)
+    // Movement (m/s, m/s², rad/s)
     var walkSpeed: Float = 3.2
     var sprintSpeed: Float = 6.5
-    var groundAcceleration: Float = 14
+    /// Speeding up: gentle, so there's a sense of mass getting going.
+    var walkAcceleration: Float = 7
+    var sprintAcceleration: Float = 8.5
+    /// Slowing down from a walk, and the longer skid out of a sprint.
+    var stopDeceleration: Float = 11
+    var sprintStopDeceleration: Float = 6
     var airAcceleration: Float = 3
     var jumpSpeed: Float = 5.2
-    var turnSharpness: Float = 12
+    /// Max turn rate of the movement direction at walking / sprinting speed.
+    var walkTurnRate: Float = 9
+    var sprintTurnRate: Float = 3.6
+    /// How quickly the movement direction chases the stick (before the rate limit).
+    var turnSmoothing: Float = 10
+    /// Reversing harder than this (≈ 130°) at speed plants the feet: brake first, then turn.
+    var pivotAngle: Float = 2.3
+    /// Facing follows the movement direction this sharply (the body lags the input a touch).
+    var turnSharpness: Float = 9
     var stickDeadZone: Float = 0.12
     var killPlaneY: Float = -20
+
+    // Lean
+    /// Bank into turns: radians per m/s² of lateral acceleration (v·ω), capped at `maxBank`.
+    var bankPerLateralAccel: Float = 0.022
+    var maxBank: Float = 0.2
+    /// Forward lean per m/s² of acceleration (back when braking), plus a sprint lean.
+    var leanPerAccel: Float = 0.018
+    var sprintLean: Float = 0.07
 
     // Camera
     var lookSensitivity: Float = 0.006        // radians per point of drag
@@ -28,6 +49,14 @@ struct PlayerTuning {
     /// Recentre time (s) when crawling / at top speed: quicker the faster you go.
     var driveAlignSmoothTimeSlow: Float = 0.9
     var driveAlignSmoothTimeFast: Float = 0.32
+    /// Spring-lag of the camera target (s): horizontal / vertical (vertical is
+    /// softer so curbs, jumps and suspension don't jolt the view).
+    var footFollowTime: Float = 0.06
+    var footVerticalFollowTime: Float = 0.14
+    var driveFollowTime: Float = 0.07
+    var driveVerticalFollowTime: Float = 0.2
+    /// Share of the walk's footstep bob the camera picks up.
+    var cameraBobScale: Float = 0.6
     /// Radius of the sphere swept from the target to the camera (keeps the near plane out of walls).
     var cameraProbeRadius: Float = 0.25
 
@@ -35,8 +64,11 @@ struct PlayerTuning {
     var interactRadius: Float = 3             // metres from a car door
     var maxEnterVehicleSpeedKmh: Float = 8
     var maxExitSpeedKmh: Float = 25
-    var enterTimeout: TimeInterval = 1.0
-    var exitLockout: TimeInterval = 0.35
+    var enterTimeout: TimeInterval = 1.2
+    /// Climbing in (turn to the car, step to the door, slide into the seat).
+    var boardingDuration: TimeInterval = 0.6
+    /// Stepping out from the seat to the door.
+    var exitDuration: TimeInterval = 0.5
 }
 
 /// Everything the human player controls: the on-foot character, the follow
@@ -44,15 +76,24 @@ struct PlayerTuning {
 ///
 /// State machine:
 ///
-///     onFoot ──(Enter, ≤3 m from a door)──▶ enteringVehicle ──(at door / timeout)──▶ driving
-///        ▲                                                                              │
-///        └────────(lockout elapsed)──── exitingVehicle ◀──────────(Exit, slow enough)───┘
+///     onFoot ─(Enter, ≤3 m from a door)─▶ enteringVehicle ─(at door)─▶ boarding ─(seated)─▶ driving
+///        ▲                                                                                     │
+///        └───────────────(stepped out)──────── exitingVehicle ◀────────(Exit, slow enough)──────┘
+///
+/// On foot, movement has momentum: speed ramps up and down at limited rates
+/// (a sprint skids to a stop), the direction of travel turns at a limited,
+/// speed-dependent rate (and a hard reversal brakes first), the body banks
+/// into turns and leans with acceleration, and the head turns toward where the
+/// camera looks. Getting in, the character walks to the door, turns to the
+/// car and slides into the seat while the camera glides over to the car's
+/// framing; getting out reverses it. Controls hand over at the end of each.
 ///
 /// All methods run on SceneKit's render thread (see `GameLoop`).
 final class PlayerController {
     enum State {
         case onFoot
         case enteringVehicle(any Drivable, elapsed: TimeInterval)
+        case boarding(any Drivable, elapsed: TimeInterval)
         case driving(any Drivable)
         case exitingVehicle(elapsed: TimeInterval)
     }
@@ -69,6 +110,17 @@ final class PlayerController {
     private var interactTarget: (any Drivable)?
     private var isGrounded = false
     private var isSprinting = false
+
+    // Momentum.
+    private var moveSpeed: Float = 0
+    private var moveYaw: Float = Float.pi
+    private var yawRate: Float = 0
+    private var acceleration: Float = 0
+
+    // Scripted transitions (boarding / exiting).
+    private var transitionFrom = SIMD3<Float>(repeating: 0)
+    private var transitionDoor = SIMD3<Float>(repeating: 0)
+    private var transitionTo = SIMD3<Float>(repeating: 0)
 
     init(world: GameWorld, spawnPoint: SIMD3<Float>, character: CharacterAsset? = nil) {
         let tuning = PlayerTuning()
@@ -103,15 +155,17 @@ final class PlayerController {
             return interactTarget == nil ? nil : "Enter"
         case .driving(let vehicle):
             return abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh ? "Exit" : nil
-        case .enteringVehicle, .exitingVehicle:
+        case .enteringVehicle, .boarding, .exitingVehicle:
             return nil
         }
     }
 
-    /// Where the player is: the car while driving, otherwise the character.
+    /// Where the player is: the car while driving (or climbing in), otherwise the character.
     var focusPosition: SIMD3<Float> {
-        if case .driving(let vehicle) = state { return vehicle.worldPosition }
-        return avatar.node.presentation.simdWorldPosition
+        switch state {
+        case .driving(let vehicle), .boarding(let vehicle, _): return vehicle.worldPosition
+        default: return avatar.worldPosition
+        }
     }
 
     /// Velocity of the player (or their car), m/s.
@@ -154,17 +208,17 @@ final class PlayerController {
         case .enteringVehicle(let vehicle, let elapsed):
             updateEntering(vehicle, elapsed: elapsed + deltaTime, deltaTime: deltaTime)
 
+        case .boarding(let vehicle, let elapsed):
+            updateBoarding(vehicle, elapsed: elapsed + deltaTime, deltaTime: deltaTime)
+
         case .driving(let vehicle):
             vehicle.input = vehicleInput(from: input)
             if input.interactPressed, abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh {
-                exitVehicle(vehicle)
+                beginExit(vehicle)
             }
 
         case .exitingVehicle(let elapsed):
-            let total = elapsed + deltaTime
-            setHorizontalVelocity(.zero)
-            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: Float(deltaTime))
-            state = total >= tuning.exitLockout ? .onFoot : .exitingVehicle(elapsed: total)
+            updateExiting(elapsed: elapsed + deltaTime, deltaTime: deltaTime)
         }
     }
 
@@ -173,7 +227,7 @@ final class PlayerController {
     func updateCamera(deltaTime: TimeInterval) {
         let dt = Float(deltaTime)
         switch state {
-        case .driving(let vehicle):
+        case .driving(let vehicle), .boarding(let vehicle, _):
             let speed = abs(vehicle.speedKmh)
             let speedFraction = min(speed / max(vehicle.spec.topSpeedKmh, 1), 1)
             // Settle behind the direction of travel: mostly the velocity (so a
@@ -190,6 +244,8 @@ final class PlayerController {
             let smoothTime = tuning.driveAlignSmoothTimeSlow
                 + (tuning.driveAlignSmoothTimeFast - tuning.driveAlignSmoothTimeSlow) * min(speedFraction * 2, 1)
             cameraRig.autoAlignDelay = tuning.driveAlignDelay
+            cameraRig.followSmoothTime = tuning.driveFollowTime
+            cameraRig.verticalSmoothTime = tuning.driveVerticalFollowTime
             cameraRig.update(deltaTime: dt,
                              target: vehicle.worldPosition + SIMD3<Float>(0, tuning.driveCameraHeight, 0),
                              distance: tuning.driveCameraDistance,
@@ -198,13 +254,20 @@ final class PlayerController {
                              alignPitch: tuning.driveCameraPitch,
                              fovBoost: speedFraction)
         case .onFoot, .enteringVehicle, .exitingVehicle:
-            let position = avatar.node.presentation.simdWorldPosition
+            let position = avatar.worldPosition
             cameraRig.autoAlignDelay = 1.2
+            cameraRig.followSmoothTime = tuning.footFollowTime
+            cameraRig.verticalSmoothTime = tuning.footVerticalFollowTime
+            // Subtle footstep micro-bob, in step with the walk, in the camera's frame.
+            let bob = avatar.footstepBob * tuning.cameraBobScale
+            let yaw = cameraRig.yaw
+            let cameraRight = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
             cameraRig.update(deltaTime: dt,
                              target: position + SIMD3<Float>(0, tuning.footCameraHeight, 0),
                              distance: tuning.footCameraDistance,
                              alignYaw: nil,
-                             fovBoost: isSprinting ? tuning.sprintFOVBoost : 0)
+                             fovBoost: isSprinting ? tuning.sprintFOVBoost * min(moveSpeed / tuning.sprintSpeed, 1) : 0,
+                             offset: cameraRight * bob.x + SIMD3<Float>(0, bob.y, 0))
         }
     }
 
@@ -213,10 +276,12 @@ final class PlayerController {
     private func updateOnFoot(deltaTime: TimeInterval, input: InputSnapshot) {
         guard let body = avatar.node.physicsBody else { return }
         let dt = Float(deltaTime)
+        guard dt > 0 else { return }
         let position = avatar.node.presentation.simdWorldPosition
 
         if position.y < tuning.killPlaneY {
             avatar.activate(at: spawnPoint)
+            moveSpeed = 0
             return
         }
 
@@ -227,18 +292,58 @@ final class PlayerController {
         let yaw = cameraRig.yaw
         let cameraForward = SIMD3<Float>(-sin(yaw), 0, -cos(yaw))
         let cameraRight = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
-        var wishDirection = cameraRight * move.x + cameraForward * move.y
-        let amount = min(simd_length(wishDirection), 1)
-        if amount > 0.001 { wishDirection = simd_normalize(wishDirection) }
-
+        var wish = cameraRight * move.x + cameraForward * move.y
+        let amount = min(simd_length(wish), 1)
+        if amount > 0.001 { wish = simd_normalize(wish) }
         isSprinting = input.sprint && amount > 0.1
-        let targetSpeed = (isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount
-        let targetVelocity = wishDirection * targetSpeed
 
         let velocity = body.velocity
         var horizontal = SIMD3<Float>(velocity.x, 0, velocity.z)
-        let acceleration = isGrounded ? tuning.groundAcceleration : tuning.airAcceleration
-        horizontal += (targetVelocity - horizontal) * smoothingFactor(acceleration, dt)
+        let actualSpeed = simd_length(horizontal)
+        // A wall or a person stopped us: don't keep pushing stored momentum into it.
+        if actualSpeed < moveSpeed - 1 { moveSpeed = actualSpeed }
+
+        if isGrounded {
+            var targetSpeed = (isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount
+            var turning: Float = 0
+            if amount > 0.05 {
+                let wishYaw = atan2(wish.x, wish.z)
+                if moveSpeed < 0.5 {
+                    moveYaw = wishYaw                                  // set off in any direction
+                } else {
+                    let delta = shortestAngle(from: moveYaw, to: wishYaw)
+                    if abs(delta) > tuning.pivotAngle && moveSpeed > 2.5 {
+                        targetSpeed = 0                                // plant the feet, then turn
+                    }
+                    let fraction = min(moveSpeed / tuning.sprintSpeed, 1)
+                    let maxRate = tuning.walkTurnRate + (tuning.sprintTurnRate - tuning.walkTurnRate) * fraction
+                    let step = clamp(delta * smoothingFactor(tuning.turnSmoothing, dt), -maxRate * dt ... maxRate * dt)
+                    moveYaw = shortestAngle(from: 0, to: moveYaw + step)
+                    turning = step / dt
+                }
+            } else {
+                targetSpeed = 0
+            }
+            let rate: Float
+            if targetSpeed > moveSpeed {
+                rate = isSprinting ? tuning.sprintAcceleration : tuning.walkAcceleration
+            } else {
+                rate = moveSpeed > tuning.walkSpeed + 0.5 ? tuning.sprintStopDeceleration : tuning.stopDeceleration
+            }
+            let previous = moveSpeed
+            moveSpeed += clamp(targetSpeed - moveSpeed, -rate * dt ... rate * dt)
+            acceleration += ((moveSpeed - previous) / dt - acceleration) * smoothingFactor(10, dt)
+            yawRate += (turning - yawRate) * smoothingFactor(10, dt)
+            horizontal = SIMD3<Float>(sin(moveYaw), 0, cos(moveYaw)) * moveSpeed
+        } else {
+            // Airborne: keep the momentum, with a little air control.
+            let target = wish * ((isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount)
+            if amount > 0.05 { horizontal += (target - horizontal) * smoothingFactor(tuning.airAcceleration, dt) }
+            moveSpeed = simd_length(horizontal)
+            if moveSpeed > 0.3 { moveYaw = atan2(horizontal.x, horizontal.z) }
+            yawRate *= 1 - smoothingFactor(6, dt)
+            acceleration *= 1 - smoothingFactor(6, dt)
+        }
 
         var vertical = velocity.y
         if input.jumpPressed && isGrounded {
@@ -246,41 +351,99 @@ final class PlayerController {
         }
         body.velocity = SCNVector3(x: horizontal.x, y: vertical, z: horizontal.z)
 
-        let groundSpeed = simd_length(horizontal)
-        if groundSpeed > 0.3 {
-            turn(toward: horizontal, deltaTime: dt)
+        if moveSpeed > 0.3 {
+            turn(toward: SIMD3<Float>(sin(moveYaw), 0, cos(moveYaw)), deltaTime: dt)
         }
-        avatar.updateAnimation(groundSpeed: groundSpeed, isSprinting: isSprinting,
+
+        // Bank into turns (lateral acceleration v·ω; left turns tip left) and lean
+        // forward when accelerating / sprinting, back when skidding to a stop.
+        let bank = clamp(-yawRate * moveSpeed * tuning.bankPerLateralAccel, -tuning.maxBank ... tuning.maxBank)
+        let lean = clamp(acceleration * tuning.leanPerAccel + min(moveSpeed / tuning.sprintSpeed, 1) * tuning.sprintLean,
+                         -0.12 ... 0.2)
+        avatar.setLean(roll: isGrounded ? bank : 0, pitch: isGrounded ? lean : 0, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: isGrounded ? moveSpeed : 0, isSprinting: isSprinting,
                                isGrounded: isGrounded, deltaTime: dt)
+        lookTowardCamera(deltaTime: dt)
 
         interactTarget = world.vehicles.nearestEnterableVehicle(to: position,
                                                                 within: tuning.interactRadius,
                                                                 maxSpeedKmh: tuning.maxEnterVehicleSpeedKmh)
     }
 
-    // MARK: - Entering / exiting
+    /// Head (and a little spine) turn toward the camera's view direction.
+    private func lookTowardCamera(deltaTime: Float) {
+        let yaw = cameraRig.yaw
+        let cameraFacing = atan2(-sin(yaw), -cos(yaw))
+        avatar.setLook(yaw: shortestAngle(from: heading, to: cameraFacing), deltaTime: deltaTime)
+    }
 
+    // MARK: - Getting in
+
+    /// Walk to the door.
     private func updateEntering(_ vehicle: any Drivable, elapsed: TimeInterval, deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
         let position = avatar.node.presentation.simdWorldPosition
         guard let door = vehicle.nearestDoor(to: position) else {
-            finishEntering(vehicle)
+            beginBoarding(vehicle, door: position)
             return
         }
 
         var toDoor = door - position
         toDoor.y = 0
         let distance = simd_length(toDoor)
-        if distance < 0.4 || elapsed >= tuning.enterTimeout {
-            finishEntering(vehicle)
+        if distance < 0.45 || elapsed >= tuning.enterTimeout {
+            beginBoarding(vehicle, door: door)
             return
         }
 
         let direction = toDoor / distance
-        setHorizontalVelocity(direction * tuning.walkSpeed)
-        turn(toward: direction, deltaTime: Float(deltaTime))
-        avatar.updateAnimation(groundSpeed: tuning.walkSpeed, isSprinting: false,
-                               isGrounded: true, deltaTime: Float(deltaTime))
+        // Ease into the walk and slow down on the last metre.
+        moveSpeed += (min(tuning.walkSpeed, distance * 2.5 + 0.6) - moveSpeed) * smoothingFactor(8, dt)
+        setHorizontalVelocity(direction * moveSpeed)
+        turn(toward: direction, deltaTime: dt)
+        avatar.setLean(roll: 0, pitch: 0.03, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: moveSpeed, isSprinting: false, isGrounded: true, deltaTime: dt)
         state = .enteringVehicle(vehicle, elapsed: elapsed)
+    }
+
+    /// At the door: physics off, the car takes over the camera framing.
+    private func beginBoarding(_ vehicle: any Drivable, door: SIMD3<Float>) {
+        let start = avatar.worldPosition
+        let center = vehicle.worldPosition
+        var inward = center - door
+        inward.y = 0
+        let length = simd_length(inward)
+        inward = length > 0.01 ? inward / length : SIMD3<Float>(0, 0, 1)
+        transitionFrom = start
+        transitionDoor = SIMD3<Float>(door.x, start.y, door.z)
+        transitionTo = transitionDoor + inward * 0.75 - SIMD3<Float>(0, 0.25, 0)
+        avatar.beginScriptedMove(at: start, opacity: 1)
+        vehicle.input = .neutral
+        moveSpeed = 0
+        state = .boarding(vehicle, elapsed: 0)
+    }
+
+    /// Turn to the car, step to the door, slide into the seat (fading out), then drive.
+    private func updateBoarding(_ vehicle: any Drivable, elapsed: TimeInterval, deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        let t = Float(min(elapsed / tuning.boardingDuration, 1))
+        let position: SIMD3<Float>
+        if t < 0.35 {
+            position = simd_mix(transitionFrom, transitionDoor, SIMD3<Float>(repeating: ease(t / 0.35)))
+        } else {
+            position = simd_mix(transitionDoor, transitionTo, SIMD3<Float>(repeating: ease((t - 0.35) / 0.65)))
+        }
+        let opacity = CGFloat(1 - TimeOfDay.smoothstep(0.55, 1, t))
+        avatar.setScriptedPosition(position, opacity: opacity)
+        turn(toward: vehicle.forwardDirection, deltaTime: dt * 1.6)
+        avatar.setLean(roll: 0, pitch: 0, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: t < 0.35 ? 1.2 : 0, isSprinting: false, isGrounded: true, deltaTime: dt)
+
+        if t >= 1 {
+            finishEntering(vehicle)
+        } else {
+            state = .boarding(vehicle, elapsed: elapsed)
+        }
     }
 
     private func finishEntering(_ vehicle: any Drivable) {
@@ -291,18 +454,51 @@ final class PlayerController {
         state = .driving(vehicle)
     }
 
-    private func exitVehicle(_ vehicle: any Drivable) {
+    // MARK: - Getting out
+
+    /// Controls leave the car at once; the character appears in the seat and steps out.
+    private func beginExit(_ vehicle: any Drivable) {
         vehicle.isOccupied = false
         vehicle.input = .neutral
 
         let forward = vehicle.forwardDirection
         heading = atan2(forward.x, forward.z)
+        moveYaw = heading
+        moveSpeed = 0
         avatar.setHeading(heading)
-        avatar.activate(at: vehicle.exitPosition())
+
+        let exit = vehicle.exitPosition()
+        var inward = vehicle.worldPosition - exit
+        inward.y = 0
+        let length = simd_length(inward)
+        inward = length > 0.01 ? inward / length : SIMD3<Float>(1, 0, 0)
+        transitionTo = exit
+        transitionFrom = exit + inward * 0.9 - SIMD3<Float>(0, 0.25, 0)
+        avatar.beginScriptedMove(at: transitionFrom, opacity: 0)
         state = .exitingVehicle(elapsed: 0)
     }
 
+    private func updateExiting(elapsed: TimeInterval, deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        let t = Float(min(elapsed / tuning.exitDuration, 1))
+        let position = simd_mix(transitionFrom, transitionTo, SIMD3<Float>(repeating: ease(t)))
+        avatar.setScriptedPosition(position, opacity: CGFloat(TimeOfDay.smoothstep(0, 0.45, t)))
+        avatar.setLean(roll: 0, pitch: 0, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: t > 0.3 ? 1.2 : 0, isSprinting: false, isGrounded: true, deltaTime: dt)
+        if t >= 1 {
+            avatar.activate(at: transitionTo)
+            state = .onFoot
+        } else {
+            state = .exitingVehicle(elapsed: elapsed)
+        }
+    }
+
     // MARK: - Helpers
+
+    private func ease(_ t: Float) -> Float {
+        let x = clamp(t, 0 ... 1)
+        return x * x * (3 - 2 * x)
+    }
 
     /// Sphere sweep from the camera target toward the camera against solid world
     /// geometry and the camera-only volumes (shrubs, palm crowns). Cars and
@@ -338,8 +534,10 @@ final class PlayerController {
     }
 
     private func turn(toward direction: SIMD3<Float>, deltaTime: Float) {
+        guard simd_length_squared(direction) > 1e-6 else { return }
         let target = atan2(direction.x, direction.z)
         heading += shortestAngle(from: heading, to: target) * smoothingFactor(tuning.turnSharpness, deltaTime)
+        heading = shortestAngle(from: 0, to: heading)
         avatar.setHeading(heading)
     }
 

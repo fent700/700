@@ -8,18 +8,18 @@ import UIKit
 /// Inputs, sampled about once a second on the render thread:
 /// - `ProcessInfo.thermalState` (plus its change notification for an immediate re-check)
 /// - Low Power Mode
-/// - memory footprint against the 1.2 GB budget (soft limit 1.0 GB, hard 1.15 GB)
+/// - memory footprint against the 2.5 GB budget (soft limit 2.2 GB, hard 2.45 GB)
 ///   and system memory warnings
 /// - measured frame rate (sustained drops below 28 FPS)
 ///
 /// Output: one of three tiers. Stepping down is immediate; stepping back up
 /// needs 20 s of good conditions so the game doesn't oscillate at a boundary.
 ///
-/// | tier    | trigger                         | shadows       | traffic | peds | render | LOD   |
-/// |---------|---------------------------------|---------------|---------|------|--------|-------|
-/// | full    | nominal / fair                  | 80 m, 8 smp   | 10      | 18   | 80 %   | ×1.0  |
-/// | reduced | serious, Low Power, soft memory | 45 m, 8 smp   | 8       | 10   | 72 %   | ×0.8  |
-/// | minimal | critical, hard memory           | 25 m, 4 smp   | 8       | 6    | 67 %   | ×0.65 |
+/// | tier    | trigger                         | shadows       | clouds    | reflections | traffic | peds | render | LOD   |
+/// |---------|---------------------------------|---------------|-----------|-------------|---------|------|--------|-------|
+/// | full    | nominal / fair                  | 80 m, 8 smp   | 5 octaves | 512 × 256   | 10      | 18   | 80 %   | ×1.0  |
+/// | reduced | serious, Low Power, soft memory | 45 m, 8 smp   | 3 octaves | 256 × 128   | 8       | 10   | 72 %   | ×0.8  |
+/// | minimal | critical, hard memory           | 25 m, 4 smp   | 2 octaves | 128 × 64    | 8       | 6    | 67 %   | ×0.65 |
 final class PerformanceGovernor: @unchecked Sendable {
     enum Tier: Int, Comparable {
         case full, reduced, minimal
@@ -43,11 +43,15 @@ final class PerformanceGovernor: @unchecked Sendable {
         var pedestrians: Int
         var renderScale: Float
         var lodScale: Float
+        /// fbm octaves per sky cloud layer.
+        var cloudOctaves: Int
+        /// Width of the IBL / reflection map (height is half).
+        var reflectionResolution: Int
     }
 
-    /// The game's footprint budget is 1.2 GB: start shedding detail well before it.
-    static let softMemoryLimitMB = 1000
-    static let hardMemoryLimitMB = 1150
+    /// The game's footprint budget is 2.5 GB: start shedding detail well before it.
+    static let softMemoryLimitMB = 2200
+    static let hardMemoryLimitMB = 2450
 
     private let settings: RenderSettings
     private let lock = NSLock()
@@ -99,15 +103,18 @@ final class PerformanceGovernor: @unchecked Sendable {
         switch tier {
         case .full:
             return Budget(tier: .full, shadowDistance: settings.maxShadowDistance, shadowSamples: settings.shadowSamples,
-                          traffic: 10, pedestrians: 18, renderScale: settings.renderScale, lodScale: 1)
+                          traffic: 10, pedestrians: 18, renderScale: settings.renderScale, lodScale: 1,
+                          cloudOctaves: 5, reflectionResolution: settings.iblResolution)
         case .reduced:
             return Budget(tier: .reduced, shadowDistance: min(45, settings.maxShadowDistance),
                           shadowSamples: settings.shadowSamples, traffic: 8, pedestrians: 10,
-                          renderScale: max(settings.renderScale * 0.9, 0.6), lodScale: 0.8)
+                          renderScale: max(settings.renderScale * 0.9, 0.6), lodScale: 0.8,
+                          cloudOctaves: 3, reflectionResolution: max(settings.iblResolution / 2, 128))
         case .minimal:
             return Budget(tier: .minimal, shadowDistance: min(25, settings.maxShadowDistance),
                           shadowSamples: max(settings.shadowSamples / 2, 1), traffic: 8, pedestrians: 6,
-                          renderScale: max(settings.renderScale * 0.84, 0.6), lodScale: 0.65)
+                          renderScale: max(settings.renderScale * 0.84, 0.6), lodScale: 0.65,
+                          cloudOctaves: 2, reflectionResolution: max(settings.iblResolution / 4, 64))
         }
     }
 

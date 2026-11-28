@@ -9,6 +9,15 @@ import simd
 /// - Steering angle is lerped toward the target and reduced at speed.
 /// - Throttle accelerates; Brake slows down, then reverses once (nearly) stopped.
 /// - Handbrake locks the rear wheels, lowers rear grip and adds yaw assist → drifts.
+///   Rear grip moves toward its target at `gripLossRate` / `gripRecoveryRate`
+///   instead of switching instantly, and sliding on the throttle (slip > 11°)
+///   holds a little less grip, so slides start, hold and recover smoothly.
+/// - Speed-sensitive steering: less lock and a slower steering rate at speed,
+///   more yaw damping at speed so the car settles instead of twitching.
+/// - Body motion: the body shell rolls in corners, dives under braking and
+///   squats on hard acceleration, on a spring-damper driven by the measured
+///   acceleration (`bodyRollPerG`, `bodyPitchPerG`). Cosmetic, so it's stable;
+///   the wheels stay planted.
 /// - Rights itself if left upside down.
 ///
 /// The body is modelled facing +Z. SceneKit doesn't document which way positive
@@ -35,6 +44,19 @@ final class VehicleController: Drivable {
     private var steeringAngle: Float = 0
     private var isDrifting = false
     private var flippedTime: Float = 0
+    private var rearGrip: Float = 0
+
+    // Body motion.
+    /// Pivot (at axle height) the body shell rotates around.
+    private let bodyPivot: SCNNode
+    private var lastVelocity = SIMD3<Float>(repeating: 0)
+    private var smoothedAcceleration = SIMD3<Float>(repeating: 0)
+    private var roll: Float = 0
+    private var rollVelocity: Float = 0
+    private var pitch: Float = 0
+    private var pitchVelocity: Float = 0
+    /// Side-slip angle of the chassis (radians, + when sliding toward its left).
+    private(set) var slipAngle: Float = 0
 
     // Self-calibration of SceneKit's sign conventions.
     private var driveSign: Float = 1
@@ -74,10 +96,20 @@ final class VehicleController: Drivable {
 
         let chassis = SCNNode()
         chassis.name = "Vehicle.\(spec.displayName)"
+        // The body shell hangs from a pivot at axle height so it can roll / pitch
+        // independently of the wheels.
+        let pivotHeight = wheelCenters.map { $0.y }.min() ?? -0.3
+        let pivot = SCNNode()
+        pivot.name = "BodyMotion"
+        pivot.simdPosition = SIMD3<Float>(0, pivotHeight, 0)
+        let shell = SCNNode()
+        shell.simdPosition = SIMD3<Float>(0, -pivotHeight, 0)
+        pivot.addChildNode(shell)
+        chassis.addChildNode(pivot)
         if let model = usableModel {
-            chassis.addChildNode(model.body.clone())
+            shell.addChildNode(model.body.clone())
         } else {
-            VehicleController.buildPlaceholderBody(on: chassis, spec: spec)
+            VehicleController.buildPlaceholderBody(on: shell, spec: spec)
         }
         let wheels = VehicleController.buildWheels(on: chassis, spec: spec, centers: wheelCenters, meshes: wheelMeshes)
         let body = VehicleController.makeChassisBody(spec: spec)
@@ -85,6 +117,8 @@ final class VehicleController: Drivable {
 
         self.spec = spec
         self.node = chassis
+        self.bodyPivot = pivot
+        self.rearGrip = spec.gripFrictionSlip
         self.physicsVehicle = SCNPhysicsVehicle(chassisBody: body, wheels: wheels)
 
         // Doors sit 0.4 m outside each side, slightly ahead of centre.
@@ -143,20 +177,64 @@ final class VehicleController: Drivable {
         let forwardSpeed = simd_dot(SIMD3<Float>(velocity.x, velocity.y, velocity.z), forward)   // m/s
         speedKmh = forwardSpeed * 3.6
 
+        let world = SIMD3<Float>(velocity.x, velocity.y, velocity.z)
+        let flat = SIMD3<Float>(world.x, 0, world.z)
+        let flatSpeed = simd_length(flat)
+        let left = presentation.simdConvertVector(SIMD3<Float>(1, 0, 0), to: nil)
+        if flatSpeed > 4 {
+            slipAngle = atan2(simd_dot(flat, left), max(simd_dot(flat, forward), 0.1))
+        } else {
+            slipAngle = 0
+        }
+
         let control = isOccupied ? input : VehicleInput.neutral
         updateSteering(control: control, forwardSpeed: forwardSpeed, body: body, dt: dt)
         updateDrive(control: control, forwardSpeed: forwardSpeed, dt: dt)
-        updateHandbrake(control: control, forwardSpeed: forwardSpeed, body: body)
+        updateHandbrake(control: control, forwardSpeed: forwardSpeed, body: body, dt: dt)
+        updateBodyMotion(velocity: world, forward: forward, left: left, dt: dt)
         recoverIfFlipped(presentation: presentation, forwardSpeed: forwardSpeed, body: body, dt: dt)
+    }
+
+    // MARK: - Body motion
+
+    private func updateBodyMotion(velocity: SIMD3<Float>, forward: SIMD3<Float>, left: SIMD3<Float>, dt: Float) {
+        let acceleration = (velocity - lastVelocity) / max(dt, 1.0 / 120)
+        lastVelocity = velocity
+        // Physics acceleration is noisy frame to frame; filter it and cap spikes (kerbs, impacts).
+        let capped = simd_clamp(acceleration, SIMD3<Float>(repeating: -25), SIMD3<Float>(repeating: 25))
+        smoothedAcceleration += (capped - smoothedAcceleration) * smoothingFactor(9, dt)
+        let g: Float = 9.81
+        let lateral = simd_dot(smoothedAcceleration, left) / g          // + turning left
+        let longitudinal = simd_dot(smoothedAcceleration, forward) / g  // + accelerating
+        // Positive roll raises the left (+X) side: turning left rolls the body out to the right.
+        let rollTarget = clamp(lateral * spec.bodyRollPerG, -spec.bodyRollPerG * 1.6 ... spec.bodyRollPerG * 1.6)
+        // Positive pitch lowers the nose: braking dives, accelerating squats.
+        let pitchTarget = clamp(-longitudinal * spec.bodyPitchPerG,
+                                -spec.bodyPitchPerG * 1.5 ... spec.bodyPitchPerG * 1.5)
+        let omega = 2 * Float.pi * spec.bodySpringHz
+        let damping = 2 * spec.bodyDamping * omega
+        rollVelocity += (omega * omega * (rollTarget - roll) - damping * rollVelocity) * dt
+        roll += rollVelocity * dt
+        pitchVelocity += (omega * omega * (pitchTarget - pitch) - damping * pitchVelocity) * dt
+        pitch += pitchVelocity * dt
+        bodyPivot.simdOrientation = simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
+            * simd_quatf(angle: roll, axis: SIMD3<Float>(0, 0, 1))
     }
 
     // MARK: - Steering
 
     private func updateSteering(control: VehicleInput, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
         let speedFraction = min(abs(forwardSpeed * 3.6) / max(spec.topSpeedKmh, 1), 1)
-        let limit = spec.maxSteeringAngle * (1 - (1 - spec.highSpeedSteeringScale) * speedFraction)
+        // Sliding: allow full lock so you can catch it with opposite lock.
+        let sliding = abs(slipAngle) > 0.25
+        let limit = sliding ? spec.maxSteeringAngle
+            : spec.maxSteeringAngle * (1 - (1 - spec.highSpeedSteeringScale) * speedFraction)
         let target = clamp(control.steering, -1 ... 1) * limit
-        steeringAngle += (target - steeringAngle) * smoothingFactor(spec.steeringLerpRate, dt)
+        // Slower steering rate at speed: no twitchy lane changes on the highway.
+        let rate = spec.steeringLerpRate * (1 - 0.45 * speedFraction)
+        steeringAngle += (target - steeringAngle) * smoothingFactor(rate, dt)
+        // More yaw damping as speed builds (not while drifting).
+        body.angularDamping = CGFloat(isDrifting ? 0.25 : 0.35 + 0.3 * speedFraction)
 
         for index in VehicleController.frontWheels {
             physicsVehicle.setSteeringAngle(CGFloat(steeringAngle * steerSign), forWheelAt: index)
@@ -241,14 +319,18 @@ final class VehicleController: Drivable {
 
     // MARK: - Handbrake drift
 
-    private func updateHandbrake(control: VehicleInput, forwardSpeed: Float, body: SCNPhysicsBody) {
+    private func updateHandbrake(control: VehicleInput, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
         let wantsDrift = isOccupied && control.handbrake
-        if wantsDrift != isDrifting {
-            isDrifting = wantsDrift
-            let slip = CGFloat(wantsDrift ? spec.driftFrictionSlip : spec.gripFrictionSlip)
-            for index in VehicleController.rearWheels {
-                physicsVehicle.wheels[index].frictionSlip = slip
-            }
+        isDrifting = wantsDrift
+        // Rear grip eases toward its target instead of snapping: slides build and recover smoothly.
+        var target = wantsDrift ? spec.driftFrictionSlip : spec.gripFrictionSlip
+        if isOccupied, abs(slipAngle) > 0.2, control.throttle > 0.5 {
+            target *= spec.slideGripScale                       // throttle holds the slide
+        }
+        let rate = target < rearGrip ? spec.gripLossRate : spec.gripRecoveryRate
+        rearGrip += (target - rearGrip) * smoothingFactor(rate, dt)
+        for index in VehicleController.rearWheels {
+            physicsVehicle.wheels[index].frictionSlip = CGFloat(rearGrip)
         }
         guard wantsDrift else { return }
 

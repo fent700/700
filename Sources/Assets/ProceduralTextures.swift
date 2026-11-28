@@ -281,13 +281,24 @@ enum ProceduralTextures {
 
     /// Equirectangular sky for image-based lighting (and the background when
     /// the procedural sky dome is unavailable), matching SkyDome.metal's
-    /// gradient and sun scattering for one moment of the day. Cheap at the
-    /// small sizes used for IBL (256×128 ≈ 3 ms on one core).
+    /// gradient and sun scattering for one moment of the day, plus a city
+    /// skyline band around the horizon: building silhouettes whose faces light
+    /// up warm when the sun is behind the viewer, and at night windows and a
+    /// few neon signs. That's what car paint, glass and wet roads reflect, so
+    /// hoods show sky and sunset while doors and windows pick up the city.
+    /// 512×256 ≈ 12 ms on one background core.
     static func environmentSky(palette: SkyPalette, toSun: SIMD3<Float>, sunVisibility: Float,
-                               width: Int = 256, height: Int = 128) -> UIImage? {
+                               width: Int = 256, height: Int = 128, skyline: Bool = true) -> UIImage? {
         var canvas = Canvas(width: width, height: height)
         let sunDir = simd_normalize(toSun)
+        let sunFlat = simd_normalize(SIMD3<Float>(sunDir.x, 0, sunDir.z) + SIMD3<Float>(0.0001, 0, 0))
         let g: Float = 0.76
+        let night = 1 - sunVisibility
+        let skylineHeights = skyline ? skylineProfile(columns: width) : []
+        let silhouette = palette.horizon * 0.22 + palette.ground * 0.35 + palette.ambient * 0.04
+        let warmWindow = SIMD3<Float>(1.0, 0.72, 0.42)
+        let neon: [SIMD3<Float>] = [SIMD3<Float>(1.0, 0.25, 0.65), SIMD3<Float>(0.25, 0.9, 1.0),
+                                    SIMD3<Float>(0.75, 0.4, 1.0)]
         for y in 0..<height {
             let latitude = (0.5 - (Float(y) + 0.5) / Float(height)) * Float.pi
             let up = sin(latitude)
@@ -297,9 +308,32 @@ enum ProceduralTextures {
             if up < 0 {
                 base = simd_mix(palette.horizon, palette.ground, SIMD3<Float>(repeating: min(-up * 5, 1)))
             }
+            let latitudeDegrees = latitude * 180 / Float.pi
             for x in 0..<width {
                 let longitude = ((Float(x) + 0.5) / Float(width) - 0.5) * 2 * Float.pi
                 let dir = SIMD3<Float>(cos(latitude) * sin(longitude), up, -cos(latitude) * cos(longitude))
+
+                if skyline, latitudeDegrees > -3, latitudeDegrees < skylineHeights[x] {
+                    // A building face seen in direction `dir` faces back toward the viewer:
+                    // it's sunlit when the sun is behind the viewer.
+                    let flat = SIMD3<Float>(dir.x, 0, dir.z)
+                    let facing = max(-simd_dot(simd_normalize(flat + SIMD3<Float>(0.0001, 0, 0)), sunFlat), 0)
+                    var color = silhouette + palette.sun * (0.32 * facing * sunVisibility)
+                    // Windows: a coarse grid of cells, some lit at night, a few neon.
+                    let cellX = Int(Float(x) / Float(width) * 360)
+                    let cellY = Int((latitudeDegrees + 3) * 1.6)
+                    let hash = ProceduralTextures.hash(cellX, cellY)
+                    if (cellX + cellY) % 2 == 0 {
+                        if hash < 0.32 {
+                            color += warmWindow * (0.55 * night * (0.6 + 0.4 * hash / 0.32))
+                        } else if hash > 0.975 {
+                            color += neon[Int(hash * 1000) % neon.count] * (0.9 * night + 0.15)
+                        }
+                    }
+                    canvas.set(x, y, color)
+                    continue
+                }
+
                 let cosTheta = simd_dot(dir, sunDir)
                 let mie = (1 - g * g) / (4 * Float.pi * pow(max(1 + g * g - 2 * g * cosTheta, 0.0001), 1.5))
                 let rayleigh = 0.75 * (1 + cosTheta * cosTheta)
@@ -310,6 +344,32 @@ enum ProceduralTextures {
             }
         }
         return canvas.image()
+    }
+
+    /// Skyline height (degrees above the horizon) per equirect column: blocks of
+    /// low-rise with a few towers, deterministic so it doesn't jump between refreshes.
+    private static func skylineProfile(columns: Int) -> [Float] {
+        var heights = [Float](repeating: 0, count: columns)
+        var x = 0
+        var block = 0
+        while x < columns {
+            let widthHash = hash(block, 7)
+            let span = max(2, Int(Float(columns) * (0.006 + 0.018 * widthHash)))
+            let tall = hash(block, 13) > 0.86
+            let h = tall ? 9 + 9 * hash(block, 29) : 1.5 + 6 * hash(block, 31)
+            for k in x..<min(x + span, columns) { heights[k] = h }
+            x += span
+            block += 1
+        }
+        return heights
+    }
+
+    private static func hash(_ a: Int, _ b: Int) -> Float {
+        var v = UInt32(truncatingIfNeeded: a &* 73_856_093 ^ b &* 19_349_663)
+        v ^= v >> 13
+        v = v &* 0x5BD1_E995
+        v ^= v >> 15
+        return Float(v & 0xFFFF) / 65535
     }
 
     static func color(_ rgb: SIMD3<Float>) -> UIColor {

@@ -85,6 +85,45 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
 
+      # Shader modifiers are compiled by SceneKit at runtime, so the build above
+      # can't catch mistakes in them. Render them for real on the runner's GPU.
+      - name: Shader smoke render
+        run: |
+          set -o pipefail
+          OUT="$RUNNER_TEMP/smoke"
+          mkdir -p "$OUT"
+          xcrun -sdk macosx metal -c Sources/Shaders/SkyDome.metal -o "$OUT/sky.air"
+          xcrun -sdk macosx metallib "$OUT/sky.air" -o "$OUT/sky.metallib"
+          xcrun -sdk macosx swiftc -O -o "$OUT/shader-smoke" \
+            Sources/Shaders/AsphaltSurfaceShader.swift \
+            Sources/Shaders/VehicleShaders.swift \
+            Sources/Rendering/ColorGrading.swift \
+            Sources/Rendering/TimeOfDay.swift \
+            tools/shader-smoke/main.swift
+          "$OUT/shader-smoke" "$OUT" "$OUT/sky.metallib" 2>&1 | tee "$OUT/smoke.log"
+          if grep -Eiq "failed compiling|compilation failed|MTLLibraryErrorDomain|SceneKit.*error|^ERROR" "$OUT/smoke.log"; then
+            echo "::error::Shader smoke render reported errors (see log above)."
+            exit 1
+          fi
+          {
+            echo ""
+            echo "## Shader smoke render"
+            echo '```'
+            cat "$OUT/smoke.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload smoke renders
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: shader-smoke-renders
+          path: |
+            ${{ runner.temp }}/smoke/*.png
+            ${{ runner.temp }}/smoke/smoke.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Summarise diagnostics
         if: always()
         run: |

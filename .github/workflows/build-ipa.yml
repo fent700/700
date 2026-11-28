@@ -19,7 +19,8 @@ env:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    # GitHub's Xcode 27 image (macOS 27, Xcode 27, iOS 27 SDK).
+    runs-on: xcode-27
     timeout-minutes: 45
     permissions:
       contents: write   # lets the last step publish results to the gda-ci-output branch
@@ -27,6 +28,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Select Xcode 27
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+          if ! xcodebuild -version | head -n 1 | grep -q "Xcode 27"; then
+            echo "::error::Xcode 27 is not available on this runner."
+            exit 1
+          fi
 
       - name: Show toolchain
         run: |

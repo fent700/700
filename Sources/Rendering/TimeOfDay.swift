@@ -41,7 +41,7 @@ struct SkyUniforms {
     var cloudLit: SIMD4<Float>     // w: coverage 0...1
     var cloudShade: SIMD4<Float>   // w: opacity
     var params: SIMD4<Float>       // x time (s), y cloud speed, z stars, w mie strength
-    var shaping: SIMD4<Float>      // x horizon sharpness, y exposure, z/w unused
+    var shaping: SIMD4<Float>      // x horizon sharpness, y exposure, z cloud fbm octaves, w unused
 }
 
 /// Game clock driving the sun path, sky colours, lights, fog and IBL.
@@ -69,6 +69,8 @@ final class TimeOfDay: @unchecked Sendable {
     private var seconds: Float = 0
     private let hoursPerSecond: Float
     private let cycles: Bool
+    /// fbm octaves per cloud layer in SkyDome.metal (thermal governor: 5 → 3 → 2).
+    private var cloudOctaves: Float = 5
 
     init(startHour: Float, dayLengthMinutes: Float, cycles: Bool) {
         currentHour = startHour.truncatingRemainder(dividingBy: 24)
@@ -77,6 +79,10 @@ final class TimeOfDay: @unchecked Sendable {
     }
 
     var hour: Float { lock.withLock { currentHour } }
+
+    func setCloudOctaves(_ octaves: Int) {
+        lock.withLock { cloudOctaves = Float(min(max(octaves, 1), 6)) }
+    }
 
     func advance(by deltaTime: Float) {
         lock.withLock {
@@ -113,6 +119,7 @@ final class TimeOfDay: @unchecked Sendable {
     func skyUniforms() -> SkyUniforms {
         let s = state()
         let p = s.palette
+        let octaves = lock.withLock { cloudOctaves }
         return SkyUniforms(toSun: SIMD4<Float>(s.toSun, s.sunVisibility),
                            zenith: SIMD4<Float>(p.zenith, 0),
                            horizon: SIMD4<Float>(p.horizon, 0),
@@ -121,7 +128,7 @@ final class TimeOfDay: @unchecked Sendable {
                            cloudLit: SIMD4<Float>(p.cloudLit, 0.48),
                            cloudShade: SIMD4<Float>(p.cloudShade, 0.85),
                            params: SIMD4<Float>(s.seconds, 0.006, p.stars, p.mie),
-                           shaping: SIMD4<Float>(3.2, 1.0, 0, 0))
+                           shaping: SIMD4<Float>(3.2, 1.0, octaves, 0))
     }
 
     // MARK: - Sun path

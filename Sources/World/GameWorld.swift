@@ -230,6 +230,7 @@ final class GameWorld {
     /// Applies a thermal / memory budget from `PerformanceGovernor`.
     func apply(_ budget: PerformanceGovernor.Budget) {
         environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
+        environment.applyReflectionBudget(resolution: budget.reflectionResolution, cloudOctaves: budget.cloudOctaves)
         lod.setShadowDistance(budget.shadowDistance)
         cityLife?.setBudget(CityLifeSystem.Budget(traffic: budget.traffic, pedestrians: budget.pedestrians))
         lod.setDistanceScale(budget.lodScale)
