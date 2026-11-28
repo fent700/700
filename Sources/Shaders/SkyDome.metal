@@ -12,8 +12,8 @@
 //
 
 #include <metal_stdlib>
+using namespace metal;          // scn_metal uses unqualified Metal types, so this must come first
 #include <SceneKit/scn_metal>
-using namespace metal;
 
 struct GDASkyNodeBuffer {
     float4x4 modelViewProjectionTransform;
