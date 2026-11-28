@@ -122,6 +122,23 @@ jobs:
             ${{ runner.temp }}/smoke/*.png
             ${{ runner.temp }}/smoke/smoke.log
           if-no-files-found: ignore
+
+      # Small JPEG previews embedded in the log, for reviewers whose network
+      # can reach the GitHub API but not the artifact blob store.
+      - name: Smoke render previews (log)
+        if: always()
+        run: |
+          OUT="$RUNNER_TEMP/smoke"
+          for f in "$OUT"/*.png; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f" .png)
+            sips -s format jpeg -s formatOptions 70 -Z 640 "$f" --out "$OUT/$name.jpg" > /dev/null
+            echo "::group::preview $name"
+            echo "BEGIN-PREVIEW $name"
+            base64 -i "$OUT/$name.jpg" | fold -w 3000
+            echo "END-PREVIEW $name"
+            echo "::endgroup::"
+          done
           retention-days: 7
 
       - name: Summarise diagnostics

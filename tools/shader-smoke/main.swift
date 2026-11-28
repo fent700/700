@@ -231,15 +231,47 @@ write(plain, "smoke-no-lut.png")
 write(graded, "smoke-filmic.png")
 write(streak, "smoke-wet-road-toward-sun.png")
 
-// The identity LUT must leave the image (almost) unchanged: proves the strip layout.
-if let plain, let identity {
-    let a = rgba(plain), b = rgba(identity)
+// The identity LUT must leave the image (almost) unchanged: proves the strip
+// layout and colour handling. Alternative layouts are rendered too, with the
+// error split by brightness, so a failure says *why* (axis flip, colour space,
+// HDR clipping) rather than just "different".
+func compare(_ label: String, _ reference: CGImage, _ candidate: CGImage?) -> Double {
+    guard let candidate else {
+        print("ERROR: no image for \(label)")
+        return .infinity
+    }
+    let a = rgba(reference), b = rgba(candidate)
     var total = 0.0
+    var binSum = [SIMD3<Double>](repeating: .zero, count: 8)
+    var binCount = [Int](repeating: 0, count: 8)
     for i in stride(from: 0, to: min(a.count, b.count), by: 4) {
-        total += Double(abs(Int(a[i]) - Int(b[i])) + abs(Int(a[i + 1]) - Int(b[i + 1])) + abs(Int(a[i + 2]) - Int(b[i + 2])))
+        let d = SIMD3<Double>(Double(Int(b[i]) - Int(a[i])), Double(Int(b[i + 1]) - Int(a[i + 1])),
+                              Double(Int(b[i + 2]) - Int(a[i + 2])))
+        total += abs(d.x) + abs(d.y) + abs(d.z)
+        let luma = (Int(a[i]) * 54 + Int(a[i + 1]) * 183 + Int(a[i + 2]) * 19) >> 8
+        let bin = min(luma / 32, 7)
+        binSum[bin] += d
+        binCount[bin] += 1
     }
     let mean = total / Double(a.count / 4 * 3)
-    print(String(format: "identity LUT mean abs difference: %.2f / 255", mean))
-    if mean > 6 { print("ERROR: identity LUT changes the image; check the LUT strip layout") }
+    var line = String(format: "%-22@ mean abs %.2f | signed RGB by brightness:", label as NSString, mean)
+    for k in 0..<8 where binCount[k] > 200 {
+        let m = binSum[k] / Double(binCount[k])
+        line += String(format: " [%d] %+.0f/%+.0f/%+.0f", k * 32, m.x, m.y, m.z)
+    }
+    print(line)
+    return mean
+}
+
+if let plain {
+    let identityMean = compare("identity (shipping)", plain, identity)
+    _ = compare("identity green-flip", plain,
+                render(lut: ColorGrading.makeLUT(flipGreen: true, transform: { $0 }), lookTowardSun: false))
+    _ = compare("identity linear-tag", plain,
+                render(lut: ColorGrading.makeLUT(colorSpace: CGColorSpace.linearSRGB, transform: { $0 }), lookTowardSun: false))
+    _ = compare("identity generic-tag", plain,
+                render(lut: ColorGrading.makeLUT(colorSpace: CGColorSpace.genericRGBLinear, transform: { $0 }), lookTowardSun: false))
+    print(String(format: "identity LUT mean abs difference: %.2f / 255", identityMean))
+    if identityMean > 6 { print("ERROR: identity LUT changes the image; check the LUT strip layout") }
 }
 print("smoke render done")
