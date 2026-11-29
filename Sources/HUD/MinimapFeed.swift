@@ -12,6 +12,18 @@ final class MinimapFeed: @unchecked Sendable {
         case traffic
         case parkedCar
         case pedestrian
+        /// Police, shown only during Focus (GTA 6 keeps cops off the radar).
+        case police
+        case policeHelicopter
+    }
+
+    /// The wanted area on the radar.
+    enum ZoneStyle: UInt8 {
+        case none
+        /// A report came in: a faint white area round the scene.
+        case reported
+        /// The red search area (stars flashing).
+        case search
     }
 
     struct Blip {
@@ -32,6 +44,13 @@ final class MinimapFeed: @unchecked Sendable {
         var cameraForward = SIMD2<Float>(0, -1)
         var speedKmh: Float = 0
         var blips: [Blip] = []
+        var zoneCenter = SIMD2<Float>(0, 0)
+        var zoneRadius: Float = 0
+        var zoneStyle = ZoneStyle.none
+        /// Seen by police: the whole radar tints red-pink (the manhunt look).
+        var manhunt = false
+        /// Focus is on: police blips show, the radar tints purple.
+        var focus = false
     }
 
     static let capacity = 48
@@ -44,6 +63,11 @@ final class MinimapFeed: @unchecked Sendable {
     private var speedKmh: Float = 0
     private var blips = ContiguousArray<Blip>(repeating: Blip(), count: MinimapFeed.capacity)
     private var blipCount = 0
+    private var zoneCenter = SIMD2<Float>(0, 0)
+    private var zoneRadius: Float = 0
+    private var zoneStyle = ZoneStyle.none
+    private var manhunt = false
+    private var focus = false
     private var staticRoads: RoadNetwork?
     private var frameGeneration: UInt64 = 0
 
@@ -71,6 +95,17 @@ final class MinimapFeed: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Wanted state for this frame (call after `begin`).
+    func setWanted(zone center: SIMD3<Float>, radius: Float, style: ZoneStyle, manhunt: Bool, focus: Bool) {
+        lock.lock()
+        zoneCenter = SIMD2<Float>(center.x, center.z)
+        zoneRadius = radius
+        zoneStyle = style
+        self.manhunt = manhunt
+        self.focus = focus
+        lock.unlock()
+    }
+
     func add(_ position: SIMD3<Float>, heading: SIMD3<Float> = SIMD3<Float>(0, 0, 1), kind: BlipKind) {
         let h = MinimapFeed.flat(heading, fallback: SIMD2<Float>(0, 1))
         lock.lock()
@@ -92,6 +127,11 @@ final class MinimapFeed: @unchecked Sendable {
         snapshot.heading = heading
         snapshot.cameraForward = cameraForward
         snapshot.speedKmh = speedKmh
+        snapshot.zoneCenter = zoneCenter
+        snapshot.zoneRadius = zoneRadius
+        snapshot.zoneStyle = zoneStyle
+        snapshot.manhunt = manhunt
+        snapshot.focus = focus
         snapshot.blips.removeAll(keepingCapacity: true)
         for i in 0..<blipCount { snapshot.blips.append(blips[i]) }
         lock.unlock()
@@ -100,7 +140,8 @@ final class MinimapFeed: @unchecked Sendable {
     func snapshot() -> Snapshot {
         lock.withLock {
             Snapshot(isLive: live, player: player, heading: heading, cameraForward: cameraForward,
-                     speedKmh: speedKmh, blips: Array(blips[0..<blipCount]))
+                     speedKmh: speedKmh, blips: Array(blips[0..<blipCount]), zoneCenter: zoneCenter,
+                     zoneRadius: zoneRadius, zoneStyle: zoneStyle, manhunt: manhunt, focus: focus)
         }
     }
 

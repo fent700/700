@@ -19,6 +19,9 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
     var input: InputState?
     var hud: HUDModel?
     var minimap: MinimapFeed?
+    var overlay: OverlayFeed?
+    /// Game time per real second: 0.3 during Focus (eased in and out).
+    private(set) var timeScale: Float = 1
     /// Thermal / memory / frame-rate watchdog; budgets are applied here on the render thread.
     var governor: PerformanceGovernor?
     /// Called (on the render thread) when the governor wants a different internal resolution.
@@ -60,16 +63,26 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         if let tour, let player, let world, let input {
             tour.update(time: time, context: ScreenshotTour.Context(player: player, world: world, input: input))
         }
+        // Focus slows the world (physics too); the camera and the meters run in real time.
+        let targetScale: Float = player?.vitals.isFocusing == true ? 0.3 : 1
+        timeScale += (targetScale - timeScale) * min(1, Float(deltaTime) * 7)
+        if abs(timeScale - targetScale) < 0.01 { timeScale = targetScale }
+        if let physics = world?.scene.physicsWorld, abs(Float(physics.speed) - timeScale) > 0.005 {
+            physics.speed = CGFloat(timeScale)
+        }
+        let gameDelta = deltaTime * TimeInterval(timeScale)
+
         let frameInput = input?.consume() ?? InputSnapshot()
-        player?.update(deltaTime: deltaTime, input: frameInput)
-        if let player { world?.updateCrime(deltaTime: deltaTime, player: player) }
-        world?.update(deltaTime: deltaTime)
+        player?.update(deltaTime: gameDelta, realDeltaTime: deltaTime, input: frameInput)
+        if let player { world?.updateCrime(deltaTime: gameDelta, player: player) }
+        world?.update(deltaTime: gameDelta)
     }
 
     func renderer(_ renderer: SCNSceneRenderer, didSimulatePhysicsAtTime time: TimeInterval) {
         physicsTicks &+= 1
         player?.updateCamera(deltaTime: lastDeltaTime)
         if let camera = renderer.pointOfView {
+            if world?.overlay == nil { world?.overlay = overlay }
             world?.updateView(camera: camera, renderer: renderer, player: player, minimap: minimap)
         }
         publishHUD(time: time)
@@ -79,9 +92,15 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         guard let hud, let player else { return }
         // Cheap early-out: only build a snapshot (strings and all) when it may be sent.
         let mode = player.controlMode
+        let vitals = player.vitals
+        let hurt = vitals.sinceDamage < 0.5
+        let wanted = world?.wanted
         if time - lastPublishTime < hudPublishInterval, mode == lastPublished.mode,
            player.interactPrompt == lastPublished.interactPrompt, player.weapon == lastPublished.weapon,
-           player.isAiming == lastPublished.aiming, (world?.wanted.stars ?? 0) == lastPublished.wantedStars { return }
+           player.isAiming == lastPublished.aiming, (wanted?.stars ?? 0) == lastPublished.wantedStars,
+           (wanted?.status.rawValue ?? 0) == lastPublished.wantedStatus, vitals.isFocusing == lastPublished.focusing,
+           hurt == lastPublished.hurt, ((wanted?.bustedTime ?? 0) > 0) == lastPublished.busted,
+           ((wanted?.wastedTime ?? 0) > 0) == lastPublished.wasted { return }
 
         if time - lastMemorySampleTime >= 1 {
             memoryMB = MemoryUsage.footprintMB()
@@ -92,9 +111,25 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    interactPrompt: player.interactPrompt,
                                    weapon: player.weapon,
                                    hasWeapons: player.hasWeapons,
-                                   wantedStars: world?.wanted.stars ?? 0,
-                                   wantedSearching: world?.wanted.isSearching ?? false,
-                                   busted: (world?.wanted.bustedTime ?? 0) > 0,
+                                   wantedStars: wanted?.stars ?? 0,
+                                   wantedStatus: wanted?.status.rawValue ?? 0,
+                                   heat: wanted?.heat.rawValue ?? 0,
+                                   policeCars: world?.police?.activeCruisers ?? 0,
+                                   policeHelicopter: world?.police?.helicopterActive ?? false,
+                                   witnessCalling: !(wanted?.calls.isEmpty ?? true),
+                                   busted: (wanted?.bustedTime ?? 0) > 0,
+                                   wasted: (wanted?.wastedTime ?? 0) > 0,
+                                   health: Int(vitals.health.rounded(.up)),
+                                   stamina: Int(vitals.stamina.rounded()),
+                                   focus: Int(vitals.focus.rounded()),
+                                   focusing: vitals.isFocusing,
+                                   winded: vitals.winded,
+                                   hurt: hurt,
+                                   magazine: player.magazine,
+                                   spareRounds: player.spare,
+                                   reloading: player.reloadTime > 0,
+                                   lockpick: player.lockpickProgress.map { Int(($0 * 100).rounded()) },
+                                   arrest: Int((player.arrestProgress * 100).rounded()),
                                    aiming: player.isAiming,
                                    speedKmh: Int(abs(player.vehicleSpeedKmh).rounded()),
                                    fps: frameRate.fps,
@@ -112,7 +147,9 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         let isUrgent = snapshot.mode != lastPublished.mode
             || snapshot.interactPrompt != lastPublished.interactPrompt
             || snapshot.aiming != lastPublished.aiming || snapshot.wantedStars != lastPublished.wantedStars
-            || snapshot.busted != lastPublished.busted
+            || snapshot.busted != lastPublished.busted || snapshot.wasted != lastPublished.wasted
+            || snapshot.wantedStatus != lastPublished.wantedStatus || snapshot.focusing != lastPublished.focusing
+            || snapshot.hurt != lastPublished.hurt
         guard snapshot != lastPublished,
               isUrgent || time - lastPublishTime >= hudPublishInterval else { return }
 

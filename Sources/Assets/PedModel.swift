@@ -163,6 +163,8 @@ final class PedInstance {
     let node = SCNNode()
     let mesh: SCNNode
     let joints: [SCNNode]
+    /// Holding a phone to the right ear (calling the police).
+    var phone = false
 
     init(model: PedModel) {
         self.model = model
@@ -224,6 +226,11 @@ final class PedInstance {
         set(.shoulderR, q(-armR, x) * model.armDown[1])
         set(.elbowL, q(-(0.22 + 0.5 * max(0, armL) + 0.1 * a), model.elbowAxis[0]))
         set(.elbowR, q(-(0.22 + 0.5 * max(0, armR) + 0.1 * a), model.elbowAxis[1]))
+        if phone {
+            // Upper arm forward and out, forearm folded up: the hand at the ear.
+            set(.shoulderR, q(-0.55, x) * q(-0.35, z) * model.armDown[1])
+            set(.elbowR, q(-2.35, model.elbowAxis[1]))
+        }
 
         // Torso: pelvis turns with the forward leg, chest counter-rotates, head stays level.
         let twist = 0.08 * min(a, 1.3) * s

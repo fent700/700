@@ -8,7 +8,7 @@ struct GameRootView: View {
         ZStack {
             GameView(session: session)
                 .ignoresSafeArea()
-            HUDView(input: session.input, model: session.hud, minimap: session.minimap)
+            HUDView(input: session.input, model: session.hud, minimap: session.minimap, overlay: session.overlay)
         }
         .background(Color.black)
         .statusBarHidden(true)

@@ -234,6 +234,8 @@ final class PlayerAvatar {
     /// Places the character at `position` and puts it back into the simulation.
     func activate(at position: SIMD3<Float>) {
         node.physicsBody = nil
+        node.simdOrientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+        isRagdoll = false
         node.simdWorldPosition = position
         node.isHidden = false
         visual.opacity = 1
@@ -255,6 +257,72 @@ final class PlayerAvatar {
     }
 
     var worldPosition: SIMD3<Float> { node.presentation.simdWorldPosition }
+
+    // MARK: - Ragdoll
+
+    private(set) var isRagdoll = false
+
+    /// Knocked off her feet: the capsule becomes a free, tumbling rigid body (it
+    /// can roll, bounce off cars and slide), the arms flail and the legs fold.
+    func beginRagdoll(velocity: SIMD3<Float>, spin: SIMD3<Float>) {
+        let position = node.presentation.simdWorldPosition
+        let orientation = node.presentation.simdOrientation
+        node.physicsBody = nil
+        node.simdWorldPosition = position
+        node.simdOrientation = orientation
+        let body = makeBody()
+        body.angularVelocityFactor = SCNVector3(x: 1, y: 1, z: 1)
+        body.angularDamping = 0.35
+        body.damping = 0.08
+        body.friction = 0.75
+        body.rollingFriction = 0.08
+        body.restitution = 0.15
+        body.collisionBitMask = PhysicsCategory.world | PhysicsCategory.vehicle
+        node.physicsBody = body
+        body.velocity = SCNVector3(velocity)
+        let rate = simd_length(spin)
+        if rate > 1e-3 {
+            let axis = spin / rate
+            body.angularVelocity = SCNVector4(x: axis.x, y: axis.y, z: axis.z, w: rate)
+        }
+        isRagdoll = true
+        action = .limp
+        actionPhase = 0
+    }
+
+    /// Speeds of the tumbling body (m/s, rad/s).
+    var ragdollMotion: (linear: Float, angular: Float) {
+        guard let body = node.physicsBody else { return (0, 0) }
+        let v = body.velocity, w = body.angularVelocity
+        return (simd_length(SIMD3<Float>(v.x, v.y, v.z)), abs(w.w))
+    }
+
+    /// Stops the simulation where she lies; returns her centre, the lying
+    /// orientation and the heading to stand up facing.
+    func freezeRagdoll() -> (position: SIMD3<Float>, orientation: simd_quatf, heading: Float) {
+        let presentation = node.presentation
+        let position = presentation.simdWorldPosition
+        let world = presentation.simdOrientation * visual.simdOrientation
+        // Stand up facing along the body (toward the head), whatever way she landed.
+        var along = world.act(SIMD3<Float>(0, 1, 0))
+        along.y = 0
+        if simd_length(along) < 0.2 { along = world.act(SIMD3<Float>(0, 0, 1)); along.y = 0 }
+        let heading = simd_length(along) > 0.05 ? atan2(along.x, along.z) : 0
+        // Same world pose, with the yaw moved into `visual`: node · yaw(h) = world.
+        setHeading(heading)
+        let orientation = world * simd_quatf(angle: -heading, axis: SIMD3<Float>(0, 1, 0))
+        node.physicsBody = nil
+        node.simdWorldPosition = position
+        node.simdOrientation = orientation
+        isRagdoll = false
+        return (position, orientation, heading)
+    }
+
+    /// Scripted pose while standing back up (no physics).
+    func setScriptedTransform(position: SIMD3<Float>, orientation: simd_quatf) {
+        node.simdWorldPosition = position
+        node.simdOrientation = orientation
+    }
 
     private func makeBody() -> SCNPhysicsBody {
         let shape = SCNPhysicsShape(geometry: SCNCapsule(capRadius: CGFloat(radius), height: CGFloat(height)),

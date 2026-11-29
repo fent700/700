@@ -135,6 +135,8 @@ final class CityLifeSystem {
         case returning
         /// Running away from gunfire, a fight or a carjacking.
         case fleeing
+        /// Standing still on the phone to the police (see `WantedSystem.Call`).
+        case calling
     }
 
     private struct Pedestrian {
@@ -869,6 +871,7 @@ final class CityLifeSystem {
                 }
                 let lying = pedestrians[i].tumble > 0.05
                 let stride: Float = moving && !lying ? (running ? 1.55 : 0.75 + 0.2 * pedestrians[i].speed) : 0
+                rig.phone = mode == .calling
                 rig.pose(phase: pedestrians[i].phase, amount: stride, time: lifeTime + Float(i) * 0.7)
                 bob = stride > 0 ? abs(cos(pedestrians[i].phase)) * 0.022 * min(stride, 1.3) : 0
             } else if pedestrianRigs[i] == nil, distance < pedestrianAnimateRadius && inFrustum {
@@ -1043,6 +1046,13 @@ final class CityLifeSystem {
             pedestrians[i].position = position
             turn(i, toward: direction, dt: dt)
             return true
+
+        case .calling:
+            // On the phone, glancing about; gives up after a while.
+            pedestrians[i].timer -= dt
+            turn(i, toward: simd_normalize(SIMD3<Float>(sin(pedestrians[i].timer * 0.6), 0, cos(pedestrians[i].timer * 0.6))), dt: dt * 0.2)
+            if pedestrians[i].timer <= 0 { startFlee(i, from: pedestrians[i].fleeFrom, duration: 6) }
+            return false
 
         case .fleeing:
             pedestrians[i].timer -= dt
@@ -1758,6 +1768,18 @@ extension CityLifeSystem {
         return best.map { (index: $0.0, point: $0.1) }
     }
 
+    /// The nearest living, upright people within `radius` (Focus targets).
+    func focusCandidates(near point: SIMD3<Float>, radius: Float, limit: Int) -> [(index: Int, position: SIMD3<Float>)] {
+        var list: [(index: Int, position: SIMD3<Float>, distance: Float)] = []
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            guard pedestrians[i].tumble < 0.3 else { continue }
+            let d = simd_distance(pedestrians[i].position, point)
+            if d > 1 && d < radius { list.append((i, pedestrians[i].position, d)) }
+        }
+        list.sort { $0.distance < $1.distance }
+        return list.prefix(limit).map { (index: $0.index, position: $0.position) }
+    }
+
     /// Living pedestrians within `radius` of `point` (witnesses).
     func pedestrianCount(near point: SIMD3<Float>, radius: Float) -> Int {
         var count = 0
@@ -1786,7 +1808,8 @@ extension CityLifeSystem {
     }
 
     /// A hit from the player: knocked down along `direction`; `lethal` keeps them down.
-    func hitPedestrian(_ i: Int, direction: SIMD3<Float>, force: Float, lethal: Bool, from source: SIMD3<Float>) {
+    func hitPedestrian(_ i: Int, direction: SIMD3<Float>, force: Float, lethal: Bool, from source: SIMD3<Float>,
+                       downTime: Float = 0) {
         guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active, !pedestrians[i].dead else { return }
         endCrossing(i)
         var flat = SIMD3<Float>(direction.x, 0, direction.z)
@@ -1794,7 +1817,7 @@ extension CityLifeSystem {
         pedestrians[i].velocity = flat * force + SIMD3<Float>(0, min(1 + force * 0.25, 2.6), 0)
         pedestrians[i].tumbleAxis = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), flat))
         pedestrians[i].mode = .knocked
-        pedestrians[i].timer = 0
+        pedestrians[i].timer = -downTime          // recovers once the timer passes 2.8 s
         pedestrians[i].pause = 0
         pedestrians[i].dead = lethal
         pedestrians[i].panic = lethal ? 0 : 9
@@ -1802,11 +1825,65 @@ extension CityLifeSystem {
         if lethal { setPedestrianSolid(i, false) }
     }
 
+    // MARK: Witnesses
+
+    /// The living, upright person nearest `point` (within `radius`) who isn't
+    /// already on the phone: the one who calls the police.
+    func nearestWitness(to point: SIMD3<Float>, radius: Float) -> Int? {
+        var best: Int?
+        var bestDistance = radius
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            let mode = pedestrians[i].mode
+            guard mode != .knocked, mode != .recovering, mode != .calling else { continue }
+            let d = simd_distance(pedestrians[i].position, point)
+            if d > 2 && d < bestDistance { bestDistance = d; best = i }
+        }
+        return best
+    }
+
+    func startCall(_ i: Int) {
+        guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active else { return }
+        endCrossing(i)
+        pedestrians[i].fleeFrom = pedestrians[i].position
+        pedestrians[i].mode = .calling
+        pedestrians[i].timer = 12
+        pedestrians[i].pause = 0
+    }
+
+    func isCalling(_ i: Int) -> Bool {
+        i >= 0 && i < CityLifeSystem.pedestrianPoolSize && pedestrians[i].active && pedestrians[i].mode == .calling
+    }
+
+    /// Call done: they hang up and get away from the scene.
+    func endCall(_ i: Int) {
+        guard isCalling(i) else { return }
+        startFlee(i, from: pedestrians[i].fleeFrom, duration: 7)
+    }
+
+    /// A car (traffic, parked-and-moving, police) running into `point` faster than
+    /// 3.5 m/s: its velocity, for knocking the player down.
+    func vehicleHitting(_ point: SIMD3<Float>, radius: Float, excluding ignored: Int = -1) -> SIMD3<Float>? {
+        for k in threats.indices where threats[k].vehicle != ignored || ignored < 0 {
+            let threat = threats[k]
+            let relative = point - threat.position
+            guard abs(relative.y) < 2 else { continue }
+            let velocity = SIMD3<Float>(threat.velocity.x, 0, threat.velocity.z)
+            let speed = simd_length(velocity)
+            guard speed > 3.5 else { continue }
+            let right = RoadNetwork.right(of: threat.forward)
+            let dx = max(abs(simd_dot(relative, right)) - threat.halfWidth, 0)
+            let dz = max(abs(simd_dot(relative, threat.forward)) - threat.halfLength, 0)
+            if dx * dx + dz * dz < radius * radius { return velocity }
+        }
+        return nil
+    }
+
     /// Everyone within `radius` of `point` (still standing) runs from it.
     func panic(around point: SIMD3<Float>, radius: Float) {
         for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
             let mode = pedestrians[i].mode
-            guard mode != .knocked, mode != .recovering else { continue }
+            // Callers stay on the phone (GTA 6: witnesses film and phone it in).
+            guard mode != .knocked, mode != .recovering, mode != .calling else { continue }
             let d = simd_distance(pedestrians[i].position, point)
             guard d < radius else { continue }
             if mode == .fleeing {

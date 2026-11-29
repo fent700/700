@@ -22,6 +22,8 @@ struct InputSnapshot {
     /// Attack button: held (pistol aim / fire) and the press itself (melee swing).
     var attackHeld = false
     var attackPressed = false
+    /// Focus on / off (the eye button).
+    var focusPressed = false
 }
 
 /// Thread-safe bridge between the HUD (main thread) and the game loop
@@ -41,6 +43,7 @@ final class InputState {
     func pressJump() { lock.withLock { current.jumpPressed = true } }
     func pressInteract() { lock.withLock { current.interactPressed = true } }
     func pressWeapon() { lock.withLock { current.weaponPressed = true } }
+    func pressFocus() { lock.withLock { current.focusPressed = true } }
     func setAttack(_ isHeld: Bool) {
         lock.withLock {
             if isHeld && !current.attackHeld { current.attackPressed = true }
@@ -59,6 +62,7 @@ final class InputState {
             current.interactPressed = false
             current.weaponPressed = false
             current.attackPressed = false
+            current.focusPressed = false
             return snapshot
         }
     }

@@ -7,12 +7,18 @@ import SwiftUI
 /// - Bottom right: monochrome glyph buttons, no words (Sprint / Jump and the
 ///   weapon switch on foot, Handbrake / Brake / Gas in a car) plus Enter / Exit
 ///   when available.
-/// - Top left: FPS, clock, memory, draw calls, LOD levels, render path, thermal tier.
-///   Top centre: speed while driving. Top right: minimap.
+/// - Top left: GTA 6-style meters (health, Focus, stamina), then the debug
+///   readout (FPS, clock, memory, draw calls, LOD, render path, thermal tier).
+///   Top centre: speed while driving. Top right: weapon and ammo, six wanted
+///   stars, police units and heat, then the radar.
+///
+/// GTA 6 puts the radar bottom-left; here the left half of the screen is the
+/// thumbstick, so it stays top-right where a thumb never covers it.
 struct HUDView: View {
     let input: InputState
     @ObservedObject var model: HUDModel
     let minimap: MinimapFeed
+    let overlay: OverlayFeed
 
     var body: some View {
         let snapshot = model.snapshot
@@ -27,31 +33,47 @@ struct HUDView: View {
             }
             .ignoresSafeArea()
 
-            VStack {
-                HStack(alignment: .top) {
-                    Spacer()
-                    if model.loading == nil {
-                        VStack(alignment: .trailing, spacing: 6) {
-                            MinimapView(feed: minimap)
-                            WantedStars(stars: snapshot.wantedStars, searching: snapshot.wantedSearching)
-                        }
-                    }
-                }
-                Spacer()
-            }
-            .padding(12)
-            .allowsHitTesting(false)
+            ScreenEffects(focusing: snapshot.focusing, hurt: snapshot.hurt,
+                          lowHealth: snapshot.health <= 25 && !snapshot.wasted,
+                          winded: snapshot.winded, wasted: snapshot.wasted)
 
-            if snapshot.aiming {
-                Reticle().allowsHitTesting(false)
-            }
-            if snapshot.busted {
-                Text("BUSTED")
-                    .font(.system(size: 64, weight: .black, design: .serif))
-                    .italic()
-                    .foregroundStyle(Color.white)
-                    .shadow(color: .black.opacity(0.85), radius: 6)
-                    .allowsHitTesting(false)
+            if model.loading == nil {
+                AimOverlay(feed: overlay, aiming: snapshot.aiming, focusing: snapshot.focusing)
+
+                VStack {
+                    HStack(alignment: .top) {
+                        VitalsPanel(health: snapshot.health, focus: snapshot.focus, stamina: snapshot.stamina,
+                                    focusing: snapshot.focusing, winded: snapshot.winded, hurt: snapshot.hurt)
+                            .padding(.top, 4)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 7) {
+                            if snapshot.mode == .onFoot && (snapshot.hasWeapons || snapshot.weapon != 0) {
+                                WeaponAmmo(weapon: snapshot.weapon, magazine: snapshot.magazine,
+                                           spare: snapshot.spareRounds, reloading: snapshot.reloading)
+                            }
+                            WantedPanel(stars: snapshot.wantedStars, status: snapshot.wantedStatus, heat: snapshot.heat,
+                                        cars: snapshot.policeCars, helicopter: snapshot.policeHelicopter,
+                                        calling: snapshot.witnessCalling)
+                        }
+                        .padding(.top, 2)
+                        MinimapView(feed: minimap)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+                .allowsHitTesting(false)
+
+                if let lockpick = snapshot.lockpick {
+                    LockpickGauge(progress: lockpick).offset(y: 46)
+                }
+                if snapshot.arrest > 0 && !snapshot.busted {
+                    ArrestRing(progress: snapshot.arrest).offset(y: -70)
+                }
+                if snapshot.wasted {
+                    EndCard(title: "wasted", color: HUDPalette.lethal)
+                } else if snapshot.busted {
+                    EndCard(title: "busted", color: .white)
+                }
             }
 
             // Debug readout: its own layer so it can take a tap (collapse / expand).
@@ -62,7 +84,8 @@ struct HUDView: View {
                 }
                 Spacer()
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.top, 62)
 
             if snapshot.mode == .driving {
                 VStack {
@@ -103,6 +126,9 @@ private struct ActionCluster: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 14) {
             HStack(spacing: 14) {
+                PressButton(title: "Focus", glyph: .symbol("eye.fill"), diameter: 54) {
+                    input.pressFocus()
+                }
                 if mode == .onFoot, hasWeapons {
                     PressButton(title: "Switch weapon", glyph: weaponGlyph, diameter: 60) {
                         input.pressWeapon()
@@ -283,39 +309,5 @@ private struct LoadingOverlay: View {
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
-    }
-}
-
-/// Wanted level under the minimap: white stars, dimmed empty slots, a slow
-/// pulse while the police search for you.
-private struct WantedStars: View {
-    let stars: Int
-    let searching: Bool
-    @State private var pulse = false
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<5, id: \.self) { k in
-                Image(systemName: k < stars ? "star.fill" : "star")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(k < stars ? 1 : 0.28))
-            }
-        }
-        .shadow(color: .black.opacity(0.7), radius: 2)
-        .opacity(stars == 0 ? 0 : (searching && pulse ? 0.35 : 1))
-        .animation(.easeInOut(duration: 0.45).repeatForever(autoreverses: true), value: pulse)
-        .onAppear { pulse = true }
-        .accessibilityLabel("Wanted level \(stars) of 5")
-    }
-}
-
-/// Small centre reticle while the pistol is raised.
-private struct Reticle: View {
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5).frame(width: 22, height: 22)
-            Circle().fill(Color.white).frame(width: 3, height: 3)
-        }
-        .shadow(color: .black.opacity(0.6), radius: 1.5)
     }
 }

@@ -110,20 +110,56 @@ final class ScreenshotTour {
             c.input.pressWeapon()                   // pistol -> knife
             ScreenshotTour.faceNearestPedestrian(c, distance: 1.3)
         }, attack: true))
+        // Focus: time slows, red (lethal) and yellow (non-lethal) markers.
+        list.append(Step(name: "focus-markers", settle: 1.0) { c in
+            c.player.debugSetWeapon(.pistol)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 7)
+            c.player.debugStartFocus()
+        })
+        list.append(Step(name: "focus-takedown", settle: 1.2, setup: { _ in }, attack: true))
         list.append(Step(name: "wanted-police", settle: 7, setup: { c in
-            c.input.pressWeapon()                   // knife -> unarmed
-            c.world.wanted.debugSet(stars: 2)
+            c.player.debugEndFocus()
+            c.player.debugSetWeapon(.none)
+            c.world.wanted.debugSet(stars: 2, at: c.player.focusPosition)
         }))
         list.append(Step(name: "police-arrival", settle: 5) { _ in })
+        list.append(Step(name: "police-arrest", settle: 2.5) { _ in })
         list.append(Step(name: "carjack-pull", settle: 1.15) { c in
             c.world.wanted.debugSet(stars: 0)
+            c.world.police?.standDownAll()
             ScreenshotTour.jackNearestCar(c)
         })
         list.append(Step(name: "carjack-drive", settle: 4, setup: { _ in }, move: SIMD2<Float>(0.1, 0), gas: true))
+        // Four stars: more cruisers, PIT, roadblocks with spikes, the helicopter.
+        list.append(Step(name: "chase-4-stars", settle: 8, setup: { c in
+            c.world.wanted.debugSet(stars: 4, at: c.player.focusPosition)
+        }, move: SIMD2<Float>(0.05, 0), gas: true))
+        list.append(Step(name: "chase-helicopter", settle: 4, setup: { _ in }, move: SIMD2<Float>(-0.1, 0), gas: true))
         list.append(Step(name: "haze-golden-avenue", settle: 3.5) { c in
+            c.world.wanted.debugSet(stars: 0)
+            c.world.police?.standDownAll()
             c.world.environment.timeOfDay.setHour(18.35)
             c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 125), heading: Float.pi, cameraPitch: -0.03)
         })
+        // Health, stamina, ragdoll, BUSTED and WASTED.
+        list.append(Step(name: "ragdoll-hit", settle: 0.45) { c in
+            c.player.takeDamage(34, knock: SIMD3<Float>(5.5, 4.2, -2.5))
+        })
+        list.append(Step(name: "ragdoll-landed", settle: 1.2) { _ in })
+        list.append(Step(name: "get-up", settle: 2.6) { _ in })
+        list.append(Step(name: "hurt-winded", settle: 1.2) { c in
+            c.player.debugSetHealth(19)
+            c.player.debugSpendStamina(100)
+        })
+        list.append(Step(name: "busted", settle: 1.4) { c in
+            c.world.wanted.busted()
+            c.player.busted()
+        })
+        list.append(Step(name: "wasted", settle: 1.6) { c in
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 118), heading: Float.pi, cameraPitch: -0.2)
+            c.player.takeDamage(150, knock: SIMD3<Float>(-3, 3, 1))
+        })
+        list.append(Step(name: "respawn", settle: 4.5) { _ in })
 
         list.append(Step(name: "approach-police-car", settle: 2) { c in
             c.world.environment.timeOfDay.setHour(17.8)

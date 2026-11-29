@@ -61,6 +61,12 @@ final class CharacterRig {
         case pull
         /// Right hand works a slim jim down the window seal, left hand braced on the roof.
         case slimJim
+        /// Ragdoll: arms thrown out and flailing (`actionPhase` = seconds).
+        case limp
+        /// Pushing up off the ground.
+        case getUp
+        /// Hands raised (arrest).
+        case handsUp
     }
 
     /// Per-frame input.
@@ -576,6 +582,15 @@ final class CharacterRig {
             let lower = simd_mix(forward + SIMD3<Float>(0, 0.25, 0), SIMD3<Float>(-0.1 * lateral, -0.2, 1),
                                  SIMD3<Float>(repeating: haul))
             return (upper, lower)
+        case .limp:
+            let flail = sin(t * 9 + Float(side) * 1.7) * 0.35
+            let upper = SIMD3<Float>(0.85 * lateral, 0.25 + flail, -0.15 + flail * 0.5)
+            let lower = SIMD3<Float>(0.6 * lateral, 0.55 - flail, 0.35)
+            return (upper, lower)
+        case .getUp:
+            return (SIMD3<Float>(0.3 * lateral, -0.6, 0.75), SIMD3<Float>(0.08 * lateral, -0.95, 0.35))
+        case .handsUp:
+            return (SIMD3<Float>(0.55 * lateral, 0.8, 0.12), SIMD3<Float>(0.12 * lateral, 1, 0.05))
         case .slimJim:
             if side == 0 {
                 // Left hand braced high on the door frame.

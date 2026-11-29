@@ -70,6 +70,7 @@ final class GameViewController: UIViewController {
         gameLoop.input = session.input
         gameLoop.hud = session.hud
         gameLoop.minimap = session.minimap
+        gameLoop.overlay = session.overlay
         gameLoop.governor = governor
         gameLoop.onRenderScaleChange = { [weak self] scale in
             DispatchQueue.main.async { self?.applyRenderScale(scale) }

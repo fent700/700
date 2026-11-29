@@ -35,6 +35,12 @@ final class VehicleController: Drivable {
     var isLocked = true
     /// A VCPD cruiser from the police pool (always "occupied" by its crew).
     var isPolice = false
+    /// Ran over a police spike strip: little drive, a wobble, a speed cap.
+    private(set) var isPunctured = false
+    private var punctureClock: Float = 0
+
+    func puncture() { isPunctured = true }
+    func repairTyres() { isPunctured = false }
     private var alarmTime: Float = 0
     private var alarmClock: Float = 0
     private var alarmLights: SCNNode?
@@ -258,6 +264,13 @@ final class VehicleController: Drivable {
     func update(deltaTime: TimeInterval) {
         let dt = Float(deltaTime)
         updateLights(dt)
+        if isPunctured {
+            // Shredded tyres: weak drive, capped speed, the wheel fights you.
+            punctureClock += dt
+            let speedFactor = min(abs(speedKmh) / 60, 1)
+            input.throttle *= abs(speedKmh) > 55 ? 0 : 0.42
+            input.steering = max(min(input.steering + sin(punctureClock * 6.5) * 0.22 * speedFactor, 1), -1)
+        }
         guard dt > 0, let body = node.physicsBody else { return }
 
         let presentation = node.presentation

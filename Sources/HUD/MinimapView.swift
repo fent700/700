@@ -90,6 +90,27 @@ struct MinimapView: View {
             world.stroke(grid, with: .color(MinimapView.road), lineWidth: CGFloat(roads.roadWidth) * 0.8)
         }
 
+        // Wanted area: the red search zone (pulsing) or a faint area round a reported crime.
+        if snapshot.zoneStyle != .none, snapshot.zoneRadius > 1 {
+            let r = CGFloat(snapshot.zoneRadius)
+            let zone = Path(ellipseIn: CGRect(x: CGFloat(snapshot.zoneCenter.x) - r, y: CGFloat(snapshot.zoneCenter.y) - r,
+                                              width: r * 2, height: r * 2))
+            if snapshot.zoneStyle == .search {
+                let pulse = 0.5 + 0.5 * sin(Date.timeIntervalSinceReferenceDate * 4)
+                world.fill(zone, with: .color(Color(red: 0.95, green: 0.12, blue: 0.2).opacity(0.22 + 0.12 * pulse)))
+                world.stroke(zone, with: .color(Color(red: 1, green: 0.25, blue: 0.3).opacity(0.85)), lineWidth: 2.5 / scale)
+            } else {
+                world.fill(zone, with: .color(Color.white.opacity(0.1)))
+                world.stroke(zone, with: .color(Color.white.opacity(0.45)), lineWidth: 1.5 / scale)
+            }
+        }
+        // Manhunt: the radar goes red-pink; Focus: purple.
+        if snapshot.manhunt {
+            context.fill(Path(rect), with: .color(Color(red: 0.95, green: 0.2, blue: 0.4).opacity(0.2)))
+        } else if snapshot.focus {
+            context.fill(Path(rect), with: .color(Color(red: 0.55, green: 0.3, blue: 1).opacity(0.16)))
+        }
+
         // Blips (fixed screen size, so drawn after converting positions).
         let toScreen: (Float, Float) -> CGPoint = { x, z in
             let dx = Double(x - snapshot.player.x), dz = Double(z - snapshot.player.y)
@@ -127,6 +148,20 @@ struct MinimapView: View {
             case .pedestrian:
                 context.fill(Path(ellipseIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)),
                              with: .color(.white.opacity(0.5)))
+            case .police, .policeHelicopter:
+                // Flashing red / blue, as in Focus.
+                let flash = Int(Date.timeIntervalSinceReferenceDate * 4) % 2 == 0
+                let color = flash ? Color(red: 1, green: 0.2, blue: 0.25) : Color(red: 0.25, green: 0.45, blue: 1)
+                let radius: CGFloat = blip.kind == .policeHelicopter ? 6 : 4.5
+                let dot = Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2))
+                context.fill(dot, with: .color(color))
+                context.stroke(dot, with: .color(.white.opacity(0.9)), lineWidth: 1.2)
+                if blip.kind == .policeHelicopter {
+                    var rotor = Path()
+                    rotor.move(to: CGPoint(x: p.x - 9, y: p.y)); rotor.addLine(to: CGPoint(x: p.x + 9, y: p.y))
+                    rotor.move(to: CGPoint(x: p.x, y: p.y - 9)); rotor.addLine(to: CGPoint(x: p.x, y: p.y + 9))
+                    context.stroke(rotor, with: .color(.white.opacity(0.8)), lineWidth: 1.2)
+                }
             }
         }
 

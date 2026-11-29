@@ -14,11 +14,37 @@ struct HUDSnapshot: Equatable {
     /// Held weapon (`CharacterRig.Weapon` raw value) and whether any can be held.
     var weapon: Int = 0
     var hasWeapons = false
-    /// Wanted level 0 … 5; searching = the police lost sight (stars flash).
+    /// Wanted level 0 … 6 and its state (`WantedSystem.Status` raw value:
+    /// 0 clear, 1 reported — hollow stars, 2 seen — solid, 3 searching —
+    /// flashing, 4 cooling — red).
     var wantedStars: Int = 0
-    var wantedSearching = false
-    /// Just arrested (banner).
+    var wantedStatus: Int = 0
+    /// `WantedSystem.Heat` bits: 1 face, 2 vehicle, 4 weapon.
+    var heat: Int = 0
+    /// Police units on the job (the icons under the stars).
+    var policeCars: Int = 0
+    var policeHelicopter = false
+    /// A witness is on the phone to the police.
+    var witnessCalling = false
+    /// Just arrested / killed (banners).
     var busted = false
+    var wasted = false
+    /// Meters, 0 … 100, as on GTA 6's top-left HUD.
+    var health: Int = 100
+    var stamina: Int = 100
+    var focus: Int = 100
+    var focusing = false
+    var winded = false
+    /// Hurt in the last half second (red flash).
+    var hurt = false
+    /// Pistol rounds: magazine / spare, and reloading.
+    var magazine: Int = 17
+    var spareRounds: Int = 85
+    var reloading = false
+    /// Slim jim progress (the pink gauge), nil when not breaking in.
+    var lockpick: Int? = nil
+    /// Hands up: arrest progress 0 … 100.
+    var arrest: Int = 0
     /// Pistol raised: show the reticle.
     var aiming = false
     var speedKmh: Int = 0

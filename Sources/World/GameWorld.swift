@@ -33,6 +33,24 @@ final class GameWorld {
     /// Drivable copies made from jacked traffic, reused per model.
     private var jackedVehicles: [Int: [VehicleController]] = [:]
 
+    /// Focus targets on screen this frame (see `GameWorld+Focus`).
+    struct FocusMarker {
+        var kind: OverlayFeed.MarkerKind
+        var point: SIMD3<Float>
+        var pedestrian: Int?
+        var vehicle: VehicleController?
+        /// 0 … 1, y down.
+        var screen: SIMD2<Float>
+        var distance: Float
+    }
+    var focusMarkers: [FocusMarker] = []
+    var focusAspect: Float = 2
+    var focusFrame = 0
+    /// Line-of-sight cache for Focus (pedestrian index → clear, refreshed every few frames).
+    var focusVisibility: [Int: Bool] = [:]
+    /// Written for the HUD overlay (markers, hit marker).
+    var overlay: OverlayFeed?
+
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
     private var minimapHeadingReady = false
@@ -145,6 +163,16 @@ final class GameWorld {
             // Cruisers are built on first call-out (render thread), then pooled.
             police = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
         }
+        combat.police = police
+        combat.isPoliceNode = { [weak self] node in
+            guard let self else { return false }
+            var current: SCNNode? = node
+            while let n = current {
+                if self.vehicles.vehicles.contains(where: { $0.isPolice && $0.node === n }) { return true }
+                current = n.parent
+            }
+            return false
+        }
     }
 
     private static func isPoliceCar(_ vehicle: LoadedVehicle) -> Bool {
@@ -183,14 +211,26 @@ final class GameWorld {
     /// Wanted level, police and attack effects (render thread, after the player's update).
     func updateCrime(deltaTime: TimeInterval, player: PlayerController) {
         let dt = Float(deltaTime)
-        wanted.update(deltaTime: dt)
         combat.update(deltaTime: dt)
-        police?.update(deltaTime: dt, wanted: wanted, player: player.focusPosition, cameraForward: lastCameraForward,
-                       onFoot: player.controlMode == .onFoot, stillOnFoot: player.isStandingStill) { [weak player] in
-            self.wanted.busted()
-            self.police?.standDownAll()
-            player?.busted()
+        let driven = player.drivenVehicle
+        if let police {
+            let state = PoliceDispatch.PlayerState(position: player.focusPosition, forward: player.focusForward,
+                                                   velocity: player.focusVelocity, vehicle: driven,
+                                                   onFoot: player.controlMode == .onFoot,
+                                                   standingStill: player.isStandingStill && !player.isIncapacitated,
+                                                   night: environment.darkness)
+            police.update(deltaTime: dt, wanted: wanted, player: state, cameraForward: lastCameraForward,
+                          onShot: { [weak player] damage, _ in player?.takeDamage(damage) },
+                          onBusted: { [weak player] in
+                              self.wanted.busted()
+                              self.police?.standDownAll()
+                              player?.busted()
+                          })
+            player.arrestProgress = police.arrestProgress
         }
+        wanted.update(deltaTime: dt, player: player.focusPosition, vehicle: driven.map { ObjectIdentifier($0) },
+                      armed: player.weapon != 0 && player.controlMode == .onFoot,
+                      policeSeePlayer: (police?.seesPlayer ?? false) && !player.isDead, cityLife: cityLife)
     }
 
     /// Takes a car out of the scene and the physics world (pooled police cars).
@@ -207,6 +247,7 @@ final class GameWorld {
         vehicle.node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
         vehicle.node.physicsBody?.velocity = SCNVector3Zero
         vehicle.node.physicsBody?.angularVelocity = SCNVector4Zero
+        vehicle.repairTyres()
         vehicle.input = .neutral
         if vehicle.node.parent == nil {
             scene.rootNode.addChildNode(vehicle.node)
@@ -308,14 +349,27 @@ final class GameWorld {
 
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
                                     vehicles: vehicles, frustum: frustum)
+        updateFocusMarkers(camera: camera, viewport: viewport, player: player)
 
         if let minimap, let player {
             let heading = smoothedMinimapHeading(player: player)
             minimap.begin(player: focus, heading: heading, cameraForward: lastCameraForward,
                           speedKmh: abs(player.vehicleSpeedKmh))
+            let focusing = player.vitals.isFocusing
+            let status = wanted.status
+            let style: MinimapFeed.ZoneStyle = status == .reported ? .reported
+                : (status == .searching || status == .cooling ? .search : .none)
+            minimap.setWanted(zone: wanted.lastKnown, radius: wanted.zoneRadius, style: style,
+                              manhunt: status == .seen, focus: focusing)
+            // Police first (the feed is capacity-limited), and only in Focus.
+            if focusing, let police {
+                for blip in police.blips() {
+                    minimap.add(blip.position, heading: blip.forward, kind: blip.air ? .policeHelicopter : .police)
+                }
+            }
             cityLife?.writeBlips(to: minimap)
             let driven = player.drivenVehicle
-            for vehicle in vehicles.vehicles where vehicle !== driven && vehicle.node.parent != nil {
+            for vehicle in vehicles.vehicles where vehicle !== driven && vehicle.node.parent != nil && !vehicle.isPolice {
                 minimap.add(vehicle.worldPosition, heading: vehicle.forwardDirection, kind: .parkedCar)
             }
         }

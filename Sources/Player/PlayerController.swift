@@ -100,6 +100,14 @@ final class PlayerController {
         case boarding(any Drivable, elapsed: TimeInterval)
         case driving(any Drivable)
         case exitingVehicle(elapsed: TimeInterval)
+        /// Knocked down (hit by a car, a hard fall): a tumbling rigid body until it settles.
+        case ragdoll(elapsed: TimeInterval, settled: TimeInterval)
+        /// Back on her feet: from the lying pose to upright.
+        case gettingUp(elapsed: TimeInterval, from: SIMD3<Float>, lying: simd_quatf)
+        /// WASTED: limp on the ground, then respawn.
+        case dead(elapsed: TimeInterval)
+        /// BUSTED: hands up, then taken away.
+        case arrested(elapsed: TimeInterval)
     }
 
     private(set) var state: State = .onFoot
@@ -114,6 +122,24 @@ final class PlayerController {
     private var interactTarget: (any Drivable)?
     /// AI car whose driver could be pulled out (when no parked car is in reach).
     private var jackTarget: Int?
+
+    /// Health, stamina and Focus (GTA 6's three meters).
+    private(set) var vitals = PlayerVitals()
+    /// Pistol magazine and spare rounds ("17/85" on the HUD); a 1.3 s reload.
+    static let magazineSize = 17
+    static let spareRounds = 85
+    private(set) var magazine = PlayerController.magazineSize
+    private(set) var spare = PlayerController.spareRounds
+    private(set) var reloadTime: Float = 0
+    /// 0 … 1 while police are cuffing her (hands up), from `PoliceDispatch`.
+    var arrestProgress: Float = 0
+    /// Screenshot tour: the next break-in always trips the alarm.
+    var forceAlarm = false
+    /// Slim jim progress 0 … 1 (the pink gauge), nil when not breaking in.
+    private(set) var lockpickProgress: Float?
+    /// No car-hit damage for a moment after getting up / out of a car.
+    private var damageGrace: Float = 0
+    private var fallSpeed: Float = 0
 
     // Combat.
     private var fireCooldown: Float = 0
@@ -166,6 +192,7 @@ final class PlayerController {
     /// Puts the player (on foot) at `position` facing `heading` (radians about +Y,
     /// 0 = +Z), with the camera behind. For the screenshot tour / debugging.
     func debugTeleport(to position: SIMD3<Float>, heading newHeading: Float, cameraPitch: Float = -0.2) {
+        if vitals.isDead { vitals.restore() }
         forceOnFoot()
         avatar.activate(at: position + SIMD3<Float>(0, avatar.halfHeight + 0.05, 0))
         heading = newHeading
@@ -193,9 +220,110 @@ final class PlayerController {
             return jackTarget == nil ? nil : "Jack"
         case .driving(let vehicle):
             return abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh ? "Exit" : nil
-        case .enteringVehicle, .boarding, .exitingVehicle, .jacking, .breakingIn:
+        case .enteringVehicle, .boarding, .exitingVehicle, .jacking, .breakingIn,
+             .ragdoll, .gettingUp, .dead, .arrested:
             return nil
         }
+    }
+
+    /// Knocked down, getting up, dead or arrested: no control.
+    var isIncapacitated: Bool {
+        switch state {
+        case .ragdoll, .gettingUp, .dead, .arrested: return true
+        default: return false
+        }
+    }
+
+    var isDead: Bool {
+        if case .dead = state { return true }
+        return false
+    }
+
+    /// Damage from anything (police bullets, cars, falls). `knock` sends her
+    /// flying as a ragdoll; `cover` scales it while she's in a car.
+    func takeDamage(_ amount: Float, knock: SIMD3<Float>? = nil) {
+        switch state {
+        case .dead, .arrested: return
+        default: break
+        }
+        var hit = amount
+        if case .driving = state { hit *= 0.6 }
+        let died = vitals.damage(hit)
+        cameraRig.addLook(SIMD2<Float>(Float.random(in: -2 ... 2), Float.random(in: -1.5 ... 1.5)),
+                          sensitivity: tuning.lookSensitivity)
+        if died {
+            die(knock: knock ?? SIMD3<Float>(0, 0.5, 0))
+        } else if let knock {
+            knockDown(velocity: knock)
+        }
+    }
+
+    /// Send her tumbling (from on foot or any scripted move).
+    func knockDown(velocity: SIMD3<Float>) {
+        switch state {
+        case .ragdoll, .dead, .arrested: return
+        case .driving, .boarding: return            // safe in the car
+        default: break
+        }
+        forceOnFoot()
+        vitals.endFocus()
+        let flat = SIMD3<Float>(velocity.x, 0, velocity.z)
+        let speed = simd_length(flat)
+        let axis = speed > 0.1 ? simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), flat / speed)) : SIMD3<Float>(1, 0, 0)
+        avatar.beginRagdoll(velocity: velocity, spin: axis * (2.5 + speed * 0.45)
+                                + SIMD3<Float>(0, Float.random(in: -1.5 ... 1.5), 0))
+        state = .ragdoll(elapsed: 0, settled: 0)
+        print("[Player] knocked down at \(Int(speed)) m/s, health \(Int(vitals.health))")
+    }
+
+    /// WASTED: limp, the wanted level is dropped, respawn after the banner.
+    private func die(knock: SIMD3<Float>) {
+        if case .driving = state { forceOnFoot() }
+        if case .boarding = state { forceOnFoot() }
+        if !avatar.isRagdoll {
+            forceOnFoot()
+            avatar.beginRagdoll(velocity: knock, spin: SIMD3<Float>(Float.random(in: -2 ... 2), 0, Float.random(in: -2 ... 2)))
+        }
+        vitals.endFocus()
+        state = .dead(elapsed: 0)
+        world.wanted.wasted()
+        print("[Player] wasted")
+    }
+
+    /// Hospital: full health, ammo back, police gone.
+    private func respawn() {
+        avatar.action = .none
+        avatar.activate(at: spawnPoint)
+        heading = Float.pi
+        avatar.setHeading(heading)
+        moveYaw = heading
+        moveSpeed = 0
+        vitals.restore()
+        magazine = PlayerController.magazineSize
+        spare = PlayerController.spareRounds
+        reloadTime = 0
+        damageGrace = 2
+        world.police?.standDownAll()
+        state = .onFoot
+    }
+
+    /// Screenshot tour: down to `health` at once.
+    func debugSetHealth(_ health: Float) {
+        let missing = vitals.health - health
+        if missing > 0 { _ = vitals.damage(missing) }
+    }
+
+    func debugStartFocus() {
+        if !vitals.isFocusing { vitals.toggleFocus() }
+    }
+
+    func debugSpendStamina(_ amount: Float) { vitals.spend(amount) }
+
+    func debugEndFocus() { vitals.endFocus() }
+
+    func debugSetWeapon(_ weapon: CharacterRig.Weapon) {
+        guard avatar.hasWeapons || weapon == .none else { return }
+        avatar.weapon = weapon
     }
 
     /// On foot and not moving (police can make an arrest).
@@ -204,11 +332,14 @@ final class PlayerController {
         return false
     }
 
-    /// Arrested: back to the spawn point, unarmed.
+    /// Arrested: hands up while the BUSTED banner shows, then back at the
+    /// spawn point, unarmed.
     func busted() {
         forceOnFoot()
+        vitals.endFocus()
         avatar.weapon = .none
-        avatar.activate(at: spawnPoint)
+        avatar.action = .handsUp
+        state = .arrested(elapsed: 0)
     }
 
     /// Out of any car or scripted move at once (arrest, tour, debugging).
@@ -222,9 +353,14 @@ final class PlayerController {
             world.cityLife?.cancelJack(car)
         case .exitingVehicle, .enteringVehicle, .breakingIn:
             avatar.activate(at: avatar.worldPosition + SIMD3<Float>(0, 0.2, 0))
-        case .onFoot:
+        case .ragdoll, .dead, .gettingUp:
+            let position = avatar.worldPosition
+            let ground = world.roads?.groundHeight(at: SIMD2<Float>(position.x, position.z)) ?? 0
+            avatar.activate(at: SIMD3<Float>(position.x, max(position.y, ground + avatar.halfHeight + 0.05), position.z))
+        case .onFoot, .arrested:
             break
         }
+        lockpickProgress = nil
         avatar.action = .none
         meleeTime = -1
         endAiming()
@@ -274,13 +410,28 @@ final class PlayerController {
 
     // MARK: - Per-frame update (before physics)
 
-    func update(deltaTime: TimeInterval, input: InputSnapshot) {
+    /// `deltaTime` is game time (slowed during Focus); `realDeltaTime` drives the
+    /// meters and the Focus drain.
+    func update(deltaTime: TimeInterval, realDeltaTime: TimeInterval? = nil, input: InputSnapshot) {
         cameraRig.addLook(input.look, sensitivity: tuning.lookSensitivity)
+        let real = Float(realDeltaTime ?? deltaTime)
+        vitals.update(deltaTime: real, sprinting: isSprinting && moveSpeed > tuning.walkSpeed && controlMode == .onFoot)
+        damageGrace -= Float(deltaTime)
+        if reloadTime > 0 {
+            reloadTime -= Float(deltaTime)
+            if reloadTime <= 0 {
+                let rounds = min(PlayerController.magazineSize - magazine, spare)
+                magazine += rounds
+                spare -= rounds
+            }
+        }
+        if input.focusPressed, !isIncapacitated { vitals.toggleFocus() }
 
         switch state {
         case .onFoot:
             if input.weaponPressed, avatar.hasWeapons, meleeTime < 0 { cycleWeapon() }
             updateOnFoot(deltaTime: deltaTime, input: input)
+            guard case .onFoot = state else { break }          // knocked down this frame
             updateCombat(deltaTime: Float(deltaTime), input: input)
             if input.interactPressed, meleeTime < 0 {
                 if let vehicle = interactTarget {
@@ -317,6 +468,83 @@ final class PlayerController {
 
         case .exitingVehicle(let elapsed):
             updateExiting(elapsed: elapsed + deltaTime, deltaTime: deltaTime)
+
+        case .ragdoll(let elapsed, let settled):
+            updateRagdoll(elapsed: elapsed + deltaTime, settled: settled, deltaTime: deltaTime)
+
+        case .gettingUp(let elapsed, let from, let lying):
+            updateGettingUp(elapsed: elapsed + deltaTime, from: from, lying: lying, deltaTime: deltaTime)
+
+        case .dead(let elapsed):
+            let t = elapsed + deltaTime
+            avatar.actionPhase = Float(t) * 0.25          // the flail dies down
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: false, deltaTime: Float(deltaTime) * 0.3)
+            if avatar.worldPosition.y < tuning.killPlaneY || t > 5 { respawn() } else { state = .dead(elapsed: t) }
+
+        case .arrested(let elapsed):
+            let t = elapsed + deltaTime
+            setHorizontalVelocity(.zero)
+            avatar.action = .handsUp
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: Float(deltaTime))
+            if t > 3.2 {
+                avatar.action = .none
+                avatar.activate(at: spawnPoint)
+                heading = Float.pi
+                avatar.setHeading(heading)
+                moveSpeed = 0
+                state = .onFoot
+            } else {
+                state = .arrested(elapsed: t)
+            }
+        }
+    }
+
+    // MARK: - Ragdoll
+
+    private func updateRagdoll(elapsed: TimeInterval, settled: TimeInterval, deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        let motion = avatar.ragdollMotion
+        avatar.actionPhase = Float(elapsed)
+        avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: false, deltaTime: dt)
+        let calm = motion.linear < 0.7 && motion.angular < 1.5
+        let still = calm ? settled + deltaTime : 0
+        if avatar.worldPosition.y < tuning.killPlaneY {
+            respawn()
+            return
+        }
+        if (elapsed > 0.6 && still > 0.45) || elapsed > 6 {
+            let pose = avatar.freezeRagdoll()
+            heading = pose.heading
+            moveYaw = heading
+            avatar.action = .getUp
+            avatar.actionPhase = 0
+            state = .gettingUp(elapsed: 0, from: pose.position, lying: pose.orientation)
+        } else {
+            state = .ragdoll(elapsed: elapsed, settled: still)
+        }
+    }
+
+    /// Rolls upright and rises over 0.8 s, then back to normal control.
+    private func updateGettingUp(elapsed: TimeInterval, from: SIMD3<Float>, lying: simd_quatf, deltaTime: TimeInterval) {
+        let length: TimeInterval = 0.85
+        let t = Float(min(elapsed / length, 1))
+        let k = t * t * (3 - 2 * t)
+        let ground = world.roads?.groundHeight(at: SIMD2<Float>(from.x, from.z)) ?? 0
+        let standing = SIMD3<Float>(from.x, max(ground, from.y - avatar.halfHeight) + avatar.halfHeight + 0.03, from.z)
+        let upright = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+        avatar.setScriptedTransform(position: simd_mix(from, standing, SIMD3<Float>(repeating: k)),
+                                    orientation: simd_slerp(lying, upright, k))
+        avatar.actionPhase = t
+        avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: t > 0.6, deltaTime: Float(deltaTime))
+        if elapsed >= length {
+            avatar.action = .none
+            avatar.activate(at: standing)
+            avatar.setHeading(heading)
+            moveSpeed = 0
+            damageGrace = 1
+            state = .onFoot
+        } else {
+            state = .gettingUp(elapsed: elapsed, from: from, lying: lying)
         }
     }
 
@@ -351,7 +579,8 @@ final class PlayerController {
                              alignSmoothTime: smoothTime,
                              alignPitch: tuning.driveCameraPitch,
                              fovBoost: speedFraction)
-        case .onFoot, .enteringVehicle, .exitingVehicle, .jacking, .breakingIn:
+        case .onFoot, .enteringVehicle, .exitingVehicle, .jacking, .breakingIn,
+             .ragdoll, .gettingUp, .dead, .arrested:
             let position = avatar.worldPosition
             cameraRig.autoAlignDelay = 1.2
             cameraRig.followSmoothTime = tuning.footFollowTime
@@ -383,7 +612,26 @@ final class PlayerController {
             return
         }
 
+        let wasGrounded = isGrounded
         isGrounded = world.hasGround(below: position, within: avatar.halfHeight + 0.15)
+        // Falls: a hard landing hurts, a very hard one knocks her down.
+        if !isGrounded { fallSpeed = min(fallSpeed, body.velocity.y) }
+        if isGrounded && !wasGrounded {
+            let impact = -fallSpeed
+            fallSpeed = 0
+            if impact > 11 {
+                let knock: SIMD3<Float>? = impact > 15 ? SIMD3<Float>(0, 1, 0) + focusForward * 2 : nil
+                takeDamage((impact - 11) * 7, knock: knock)
+                if isIncapacitated { return }
+            }
+        }
+        // Hit by a car (traffic, police, a rolling parked car).
+        if damageGrace <= 0, let carVelocity = world.cityLife?.vehicleHitting(position, radius: 0.32) {
+            let speed = simd_length(carVelocity)
+            damageGrace = 1.2
+            takeDamage((speed - 3) * 3.4, knock: carVelocity * 0.85 + SIMD3<Float>(0, 2.4 + speed * 0.12, 0))
+            if isIncapacitated { return }
+        }
 
         // Stick input relative to where the camera is looking.
         let move = applyDeadZone(input.move)
@@ -393,7 +641,7 @@ final class PlayerController {
         var wish = cameraRight * move.x + cameraForward * move.y
         let amount = min(simd_length(wish), 1)
         if amount > 0.001 { wish = simd_normalize(wish) }
-        isSprinting = input.sprint && amount > 0.1 && !isAiming
+        isSprinting = input.sprint && amount > 0.1 && !isAiming && !vitals.winded && vitals.stamina > 0
 
         let velocity = body.velocity
         var horizontal = SIMD3<Float>(velocity.x, 0, velocity.z)
@@ -403,6 +651,7 @@ final class PlayerController {
 
         if isGrounded {
             var targetSpeed = (isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount * (isAiming ? 0.55 : 1)
+                * (vitals.winded ? 0.82 : 1)
             var turning: Float = 0
             if amount > 0.05 {
                 let wishYaw = atan2(wish.x, wish.z)
@@ -444,8 +693,15 @@ final class PlayerController {
         }
 
         var vertical = velocity.y
-        if input.jumpPressed && isGrounded {
+        if input.jumpPressed && isGrounded && vitals.stamina > 4 {
             vertical = tuning.jumpSpeed
+            vitals.spend(7)
+        }
+        // Hands up while police cuff her (stand still at one or two stars).
+        if arrestProgress > 0, meleeTime < 0, amount < 0.1 {
+            avatar.action = .handsUp
+        } else if avatar.action == .handsUp {
+            avatar.action = .none
         }
         body.velocity = SCNVector3(x: horizontal.x, y: vertical, z: horizontal.z)
 
@@ -493,8 +749,10 @@ final class PlayerController {
             avatar.actionPhase = min(meleeTime / length, 1)
             if !meleeHitDone && meleeTime > length * 0.42 {
                 meleeHitDone = true
-                world.combat.melee(avatar.action == .slash ? .knife : .fist, from: position,
-                                   forward: SIMD3<Float>(sin(heading), 0, cos(heading)))
+                if world.combat.melee(avatar.action == .slash ? .knife : .fist, from: position,
+                                      forward: SIMD3<Float>(sin(heading), 0, cos(heading))) {
+                    vitals.rewardFocus(4)
+                }
             }
             if meleeTime >= length {
                 meleeTime = -1
@@ -517,23 +775,47 @@ final class PlayerController {
             avatar.setHeading(heading)
             let chest = position + SIMD3<Float>(0, 0.55, 0)
             let aimDirection = simd_normalize(SIMD3<Float>(cameraForward.x, -0.04, cameraForward.z))
-            let target = world.cityLife?.aimTarget(from: chest, direction: aimDirection, maxDistance: 40,
-                                                   coneCos: cos(Float.pi * 14 / 180))
-            let aimPoint = target?.point ?? chest + aimDirection * 40
+            let assisted = world.cityLife?.aimTarget(from: chest, direction: aimDirection, maxDistance: 40,
+                                                     coneCos: cos(Float.pi * 14 / 180))
+            var targetIndex = assisted?.index
+            var aimPoint = assisted?.point ?? chest + aimDirection * 40
+            var lethal = true
+            var weakPoint: VehicleController?
+            // Focus: the marker nearest the reticle — red (chest) kills, yellow
+            // (legs) drops them, a yellow tyre on a cruiser blows it.
+            if vitals.isFocusing, let marker = world.focusMarkerNearestReticle() {
+                aimPoint = marker.point
+                targetIndex = marker.pedestrian
+                lethal = marker.kind == .lethal
+                weakPoint = marker.vehicle
+            }
             let toAim = aimPoint - chest
             let pitchTarget = atan2(toAim.y, max(simd_length(SIMD2<Float>(toAim.x, toAim.z)), 0.1))
             avatar.aimPitch += (pitchTarget - avatar.aimPitch) * smoothingFactor(12, dt)
-            if (input.attackHeld || input.attackPressed), fireCooldown <= 0 {
+            if (input.attackHeld || input.attackPressed), fireCooldown <= 0, reloadTime <= 0 {
                 fireCooldown = 0.3
+                if magazine == 0 {
+                    if spare > 0 { reloadTime = 1.3 }            // dry: reload (or just the click)
+                    break
+                }
+                magazine -= 1
                 let muzzle = avatar.rightHandWorldPosition.map { $0 + simd_normalize(toAim) * 0.18 } ?? chest
-                world.combat.fire(from: muzzle, toward: aimPoint, target: target?.index, shooter: position,
-                                  physicsWorld: world.scene.physicsWorld)
+                world.combat.fire(from: muzzle, toward: aimPoint, target: targetIndex, shooter: position,
+                                  lethal: lethal, physicsWorld: world.scene.physicsWorld)
+                if world.combat.hitMarkerTime == 0 { vitals.rewardFocus(lethal ? 5 : 8) }
+                if let weakPoint, !weakPoint.isPunctured {
+                    weakPoint.puncture()
+                    world.combat.markHit(lethal: false)
+                    print("[Focus] shot out a tyre")
+                }
                 avatar.recoil = 1
                 cameraRig.addLook(SIMD2<Float>(Float.random(in: -1.5 ... 1.5), -4), sensitivity: tuning.lookSensitivity)
+                if magazine == 0, spare > 0 { reloadTime = 1.3 }
             }
         case .knife, .none:
             isAiming = false
             if input.attackPressed {
+                vitals.spend(6)
                 avatar.action = avatar.weapon == .knife ? .slash : .punch
                 avatar.actionPhase = 0
                 meleeTime = 0
@@ -578,9 +860,8 @@ final class PlayerController {
             if t > 0.55, !driverEjected {
                 driverEjected = true
                 life.ejectDriver(fromCar: car, puller: avatar.worldPosition)
-                let witnesses = life.pedestrianCount(near: avatar.worldPosition, radius: 25)
                 life.panic(around: avatar.worldPosition, radius: 12)
-                world.wanted.report(.carjack, witnesses: witnesses)
+                world.combat.report(.carjack, at: avatar.worldPosition, heat: [.face, .vehicle])
             }
             if t >= pullLength {
                 avatar.action = .none
@@ -626,18 +907,23 @@ final class PlayerController {
             turn(toward: simd_normalize(SIMD3<Float>(toCar.x, 0, toCar.z)), deltaTime: dt)
             avatar.action = .slimJim
             avatar.actionPhase = Float(t)
+            lockpickProgress = Float(min(t / workLength, 1))
             avatar.setLean(roll: 0, pitch: 0.08, deltaTime: dt)
             avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: dt)
             if t >= workLength {
                 avatar.action = .none
+                lockpickProgress = nil
                 vehicle.isLocked = false
                 let position = avatar.worldPosition
-                let witnesses = world.cityLife?.pedestrianCount(near: position, radius: 20) ?? 0
-                if Float.random(in: 0 ... 1) < 0.5 {
+                if Float.random(in: 0 ... 1) < 0.5 || forceAlarm {
+                    // The alarm is reported straight away (GTA 6: an alarm is a witness).
                     vehicle.triggerAlarm(duration: 9)
-                    world.wanted.report(.breakIn, witnesses: witnesses + 1)   // the alarm is a witness
-                } else {
-                    world.wanted.report(.breakIn, witnesses: witnesses >= 2 ? witnesses : 0)
+                    world.wanted.crime(.alarm, at: position, heat: [.vehicle], policeSaw: world.police?.seesPlayer ?? false,
+                                       witness: nil, cityLife: world.cityLife)
+                } else if let witness = world.cityLife?.nearestWitness(to: position, radius: 14) {
+                    // Only a close bystander notices a quiet break-in.
+                    world.wanted.crime(.breakIn, at: position, heat: [.face, .vehicle], policeSaw: world.police?.seesPlayer ?? false,
+                                       witness: witness, cityLife: world.cityLife)
                 }
                 beginBoarding(vehicle, door: door)
             } else {

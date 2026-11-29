@@ -8,4 +8,6 @@ final class GameSession {
     let hud = HUDModel()
     /// Written by the game loop every frame, polled by the minimap.
     let minimap = MinimapFeed()
+    /// Focus markers and hit markers, written by the game loop every frame.
+    let overlay = OverlayFeed()
 }

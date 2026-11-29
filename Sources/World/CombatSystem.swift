@@ -19,6 +19,13 @@ final class CombatSystem {
     private let scene: SCNScene
     private let wanted: WantedSystem
     private weak var cityLife: CityLifeSystem?
+    /// Set by GameWorld: police see the player (crimes in view skip the witness call),
+    /// and whether a physics node belongs to a police car.
+    weak var police: PoliceDispatch?
+    var isPoliceNode: ((SCNNode) -> Bool)?
+    /// Last hit by the player, for the HUD's hit marker (red X lethal, yellow non-lethal).
+    private(set) var hitMarkerTime: Float = 9
+    private(set) var hitMarkerLethal = true
 
     private let flash: SCNNode
     private var flashTime: Float = 0
@@ -67,7 +74,7 @@ final class CombatSystem {
         tracerMaterial.emission.contents = UIColor(red: 1, green: 0.85, blue: 0.55, alpha: 1)
         tracerMaterial.blendMode = .add
         tracerMaterial.writesToDepthBuffer = false
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             let cylinder = SCNCylinder(radius: 0.011, height: 1)
             cylinder.radialSegmentCount = 6
             cylinder.firstMaterial = tracerMaterial
@@ -116,7 +123,7 @@ final class CombatSystem {
     /// One shot from `muzzle` toward `aimPoint` (already auto-aimed). Returns where it landed.
     @discardableResult
     func fire(from muzzle: SIMD3<Float>, toward aimPoint: SIMD3<Float>, target: Int?, shooter: SIMD3<Float>,
-              physicsWorld: SCNPhysicsWorld) -> SIMD3<Float> {
+              lethal: Bool = true, physicsWorld: SCNPhysicsWorld) -> SIMD3<Float> {
         var direction = aimPoint - muzzle
         let aimDistance = simd_length(direction)
         direction = aimDistance > 0.01 ? direction / aimDistance : SIMD3<Float>(0, 0, 1)
@@ -128,30 +135,37 @@ final class CombatSystem {
             from: SCNVector3(muzzle), to: SCNVector3(end),
             options: [.collisionBitMask: PhysicsCategory.world | PhysicsCategory.vehicle,
                       .searchMode: SCNPhysicsWorld.TestSearchMode.closest.rawValue])
+        var hitPolice = false
         if let hit = hits.first {
             impact = SIMD3<Float>(hit.worldCoordinates)
             blockedAt = simd_distance(impact, muzzle)
+            hitPolice = isPoliceNode?(hit.node) ?? false
         }
 
-        var killed = false
+        var struck = false
         if let target, aimDistance < blockedAt + 0.3 {
             impact = aimPoint
-            cityLife?.hitPedestrian(target, direction: direction, force: 2.2, lethal: true, from: shooter)
-            killed = true
+            // Non-lethal (Focus, a leg): down for a long while, then up and running.
+            cityLife?.hitPedestrian(target, direction: direction, force: lethal ? 2.2 : 1.2, lethal: lethal,
+                                    from: shooter, downTime: lethal ? 0 : 9)
+            struck = true
+            hitMarkerTime = 0
+            hitMarkerLethal = lethal
         }
 
         showFlash(at: muzzle + direction * 0.12)
         showTracer(from: muzzle + direction * 0.15, to: impact)
-        if !killed || blockedAt < .greatestFiniteMagnitude {
+        if !struck || blockedAt < .greatestFiniteMagnitude {
             puff(at: impact, normal: -direction)
         }
 
-        let witnesses = cityLife?.pedestrianCount(near: shooter, radius: 30) ?? 0
         cityLife?.panic(around: shooter, radius: 28)
-        if killed {
-            wanted.report(.murder, witnesses: witnesses)
+        if hitPolice {
+            report(.copAttacked, at: shooter, heat: [.face, .weapon], forcePolice: true)
+        } else if struck {
+            report(lethal ? .murder : .nonLethal, at: shooter, heat: [.face, .weapon])
         } else {
-            wanted.report(.gunfire, witnesses: witnesses)
+            report(.gunfire, at: shooter, heat: [.face, .weapon])
         }
         return impact
     }
@@ -168,15 +182,49 @@ final class CombatSystem {
                                           coneCos: cos(Float.pi * (kind == .knife ? 70 : 55) / 180)) else { return false }
         let lethal = kind == .knife
         life.hitPedestrian(target.index, direction: forward, force: lethal ? 1.8 : 3.6, lethal: lethal, from: origin)
-        let witnesses = life.pedestrianCount(near: origin, radius: 20)
+        hitMarkerTime = 0
+        hitMarkerLethal = lethal
         life.panic(around: origin, radius: lethal ? 18 : 10)
-        wanted.report(lethal ? .murder : .assault, witnesses: witnesses)
+        report(lethal ? .murder : .assault, at: origin, heat: [.face])
         return true
+    }
+
+    /// Hands a crime to the wanted system: seen by police, or phoned in by the
+    /// nearest bystander (who can be stopped before they finish the call).
+    func report(_ crime: WantedSystem.Crime, at position: SIMD3<Float>, heat: WantedSystem.Heat,
+                forcePolice: Bool = false) {
+        let witness = cityLife?.nearestWitness(to: position, radius: 32)
+        wanted.crime(crime, at: position, heat: heat, policeSaw: forcePolice || (police?.seesPlayer ?? false),
+                     witness: witness, cityLife: cityLife)
+    }
+
+    /// A police round at the player: tracer, and a puff where a miss lands.
+    func policeShot(from muzzle: SIMD3<Float>, at target: SIMD3<Float>, hit: Bool, physicsWorld: SCNPhysicsWorld) {
+        var end = target
+        if !hit {
+            let miss = SIMD3<Float>(Float.random(in: -1 ... 1), Float.random(in: -0.6 ... 0.8), Float.random(in: -1 ... 1))
+            let direction = simd_normalize(target + miss * 1.4 - muzzle)
+            end = muzzle + direction * 45
+            let hits = physicsWorld.rayTestWithSegment(
+                from: SCNVector3(muzzle), to: SCNVector3(end),
+                options: [.collisionBitMask: PhysicsCategory.world | PhysicsCategory.vehicle,
+                          .searchMode: SCNPhysicsWorld.TestSearchMode.closest.rawValue])
+            if let first = hits.first { end = SIMD3<Float>(first.worldCoordinates) }
+            puff(at: end, normal: -direction)
+        }
+        showFlash(at: muzzle)
+        showTracer(from: muzzle, to: end)
+    }
+
+    func markHit(lethal: Bool) {
+        hitMarkerTime = 0
+        hitMarkerLethal = lethal
     }
 
     // MARK: - Effects
 
     func update(deltaTime dt: Float) {
+        hitMarkerTime += dt
         if flashTime > 0 {
             flashTime -= dt
             if flashTime <= 0 { flash.isHidden = true }

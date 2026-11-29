@@ -53,7 +53,7 @@ struct HUDButtonFace: View {
 }
 
 /// Side-on pistol silhouette (muzzle to the right).
-private struct PistolGlyph: Shape {
+struct PistolGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let w = rect.width, h = rect.height
@@ -76,7 +76,7 @@ private struct PistolGlyph: Shape {
 }
 
 /// Fighting knife silhouette (point to the right).
-private struct KnifeGlyph: Shape {
+struct KnifeGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let w = rect.width, h = rect.height
