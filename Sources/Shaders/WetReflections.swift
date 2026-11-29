@@ -23,14 +23,10 @@ enum WetReflections {
                     "draw": "DRAW_QUAD",
                     "metalVertexShader": quad,
                     "metalFragmentShader": "gda_ssr_composite",
-                    "inputs": ["reflectSampler": "gdaReflect"],
+                    // The final COLOR target is not the scene texture: read the scene
+                    // and write every pixel (no blending onto undefined contents).
+                    "inputs": ["colorSampler": "COLOR", "reflectSampler": "gdaReflect"],
                     "outputs": ["color": "COLOR"],
-                    "blendStates": [
-                        "enable": true,
-                        "colorOp": "add", "alphaOp": "add",
-                        "srcColor": "one", "dstColor": "oneMinusSrcAlpha",
-                        "srcAlpha": "zero", "dstAlpha": "one",
-                    ] as [String: Any],
                 ] as [String: Any],
             ],
             "sequence": ["gda_ssr_trace", "gda_ssr_composite"],

@@ -5,7 +5,7 @@
 // shader uses, and march the mirrored view ray through the depth buffer. Hits
 // return the scene colour there (characters, cars, kerbs, lamp posts, …),
 // premultiplied by the reflection weight.
-// Pass 2 (full resolution): blends that over the frame (one, 1 - srcAlpha).
+// Pass 2 (full resolution): composites that over the frame (premultiplied over).
 //
 // Misses keep the asphalt shader's analytic sky / skyline reflection.
 #include <metal_stdlib>
@@ -151,7 +151,11 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
 }
 
 fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
-                                 texture2d<float, access::sample> reflectSampler [[texture(0)]]) {
+                                 texture2d<float, access::sample> colorSampler [[texture(0)]],
+                                 texture2d<float, access::sample> reflectSampler [[texture(1)]]) {
+    constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
     constexpr sampler linear(coord::normalized, filter::linear, address::clamp_to_edge);
-    return half4(reflectSampler.sample(linear, in.uv));
+    float4 scene = colorSampler.sample(point, in.uv);
+    float4 reflection = reflectSampler.sample(linear, in.uv);   // premultiplied
+    return half4(half3(scene.rgb * (1.0 - reflection.a) + reflection.rgb), half(scene.a));
 }
