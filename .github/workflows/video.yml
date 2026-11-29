@@ -1,0 +1,61 @@
+name: video-analysis
+
+# Pulls a gameplay screen recording (approved by the owner), extracts frames,
+# timestamped contact sheets and frame-timing data with ffmpeg, encrypts the
+# result to analysis-key.pub.pem (RSA-wrapped AES key) and pushes only the
+# ciphertext to the video-out branch.
+on:
+  push:
+    branches: [video-analysis]
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tools
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg >/dev/null)
+          ffmpeg -version | head -1
+      - name: Download
+        run: |
+          mkdir -p "$RUNNER_TEMP/v" && cd "$RUNNER_TEMP/v"
+          curl -sSL --retry 3 -o video.mp4 "https://drive.usercontent.google.com/download?id=1I96KxKj_aEPDt41p6QBGOuWmAjwkKw3W&export=download&confirm=t"
+          ls -l video.mp4 | awk '{print "bytes", $5}'
+          file video.mp4
+          file video.mp4 | grep -qiE "MP4|ISO Media|QuickTime" || { echo "Not a video (sharing off?)"; head -c 400 video.mp4; exit 1; }
+      - name: Extract
+        run: |
+          cd "$RUNNER_TEMP/v" && mkdir -p out/frames out/sheets
+          FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          ffprobe -v error -show_format -show_streams -of json video.mp4 > out/probe.json
+          # One frame a second, 800 px wide.
+          ffmpeg -v error -i video.mp4 -vf "fps=1,scale=800:-2" -q:v 6 out/frames/f%05d.jpg
+          # Contact sheets: a frame every 3 s with its timestamp, 4x4 tiles (48 s a sheet).
+          ffmpeg -v error -i video.mp4 -vf "fps=1/3,scale=480:-2,drawtext=fontfile=$FONT:text='%{pts\:hms}':x=6:y=6:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.65,tile=4x4:padding=4" -q:v 5 out/sheets/s%03d.jpg
+          # Frame timing. iOS screen recordings are variable-rate (a frame when
+          # the screen changes), so packet timestamps track the game's frame rate.
+          ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 video.mp4 > out/pts.csv
+          ffmpeg -v info -i video.mp4 -vf "scale=240:-2,mpdecimate=hi=200:lo=100:frac=0.15,showinfo" -f null - 2> out/unique.log || true
+          ffmpeg -v info -i video.mp4 -vf "scale=320:-2,freezedetect=n=0.002:d=0.5" -map 0:v:0 -f null - 2> out/freeze.log || true
+          du -sh out; ls out/frames | wc -l; ls out/sheets | wc -l; wc -l < out/pts.csv
+      - name: Encrypt and publish
+        run: |
+          cd "$RUNNER_TEMP/v"
+          rm -f video.mp4
+          tar -czf out.tgz out
+          openssl rand -out key.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in out.tgz -out out.tgz.enc -pass file:key.bin
+          openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/analysis-key.pub.pem" -in key.bin -out key.bin.enc
+          rm -f key.bin out.tgz
+          split -b 45m out.tgz.enc out.tgz.enc.part-
+          mkdir pub && mv out.tgz.enc.part-* key.bin.enc pub/ && cd pub
+          git init -q && git checkout -q -b video-out
+          git config user.name "github-actions" && git config user.email "actions@users.noreply.github.com"
+          git add . && git commit -qm "Encrypted video analysis output"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" video-out
+          ls -l
