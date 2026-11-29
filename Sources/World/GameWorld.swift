@@ -315,7 +315,7 @@ final class GameWorld {
                           speedKmh: abs(player.vehicleSpeedKmh))
             cityLife?.writeBlips(to: minimap)
             let driven = player.drivenVehicle
-            for vehicle in vehicles.vehicles where vehicle !== driven {
+            for vehicle in vehicles.vehicles where vehicle !== driven && vehicle.node.parent != nil {
                 minimap.add(vehicle.worldPosition, heading: vehicle.forwardDirection, kind: .parkedCar)
             }
         }

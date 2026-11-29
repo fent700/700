@@ -420,7 +420,7 @@ final class CityLifeSystem {
             if g < gap { gap = g; blocker = j }
         }
         // Parked cars and the player's car.
-        for vehicle in vehicles.vehicles {
+        for vehicle in vehicles.vehicles where vehicle.node.parent != nil {
             let relative = vehicle.worldPosition - position
             let ahead = simd_dot(relative, forward)
             // 2.0 m lateral: curb-parked cars (2.3 m from our lane) don't block us.
@@ -1405,7 +1405,7 @@ final class CityLifeSystem {
     /// pedestrians) traffic that is still driving.
     private func gatherThreats(vehicles: VehicleSystem, includeDrivingTraffic: Bool) {
         threats.removeAll(keepingCapacity: true)
-        for (k, vehicle) in vehicles.vehicles.enumerated() {
+        for (k, vehicle) in vehicles.vehicles.enumerated() where vehicle.node.parent != nil {
             let size = vehicle.spec.bodySize
             threats.append(Threat(position: vehicle.worldPosition, forward: vehicle.forwardDirection,
                                   velocity: vehicle.velocity, halfWidth: size.x / 2, halfLength: size.z / 2,

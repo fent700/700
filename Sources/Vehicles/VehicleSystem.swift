@@ -13,7 +13,9 @@ final class VehicleSystem {
 
     /// Called on SceneKit's render thread once per frame.
     func update(deltaTime: TimeInterval) {
-        for vehicle in vehicles {
+        // Pooled cars taken out of the scene (see GameWorld.stash) have no physics
+        // vehicle in the world: driving their wheels would touch freed physics state.
+        for vehicle in vehicles where vehicle.node.parent != nil {
             vehicle.update(deltaTime: deltaTime)
         }
     }
