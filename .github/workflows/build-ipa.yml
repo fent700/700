@@ -2,7 +2,8 @@ name: Build IPA
 
 on:
   push:
-    branches: [main]
+    # Branch builds on the public mirror (fent700/700), where Actions minutes are free.
+    branches: [main, grand-dylan-auto-vi, feat/peds-reflections]
   pull_request:
   workflow_dispatch:
 
