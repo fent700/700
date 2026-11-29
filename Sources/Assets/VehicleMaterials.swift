@@ -116,9 +116,12 @@ enum VehicleMaterials {
         // Glass by name only, and never a big share of the body (a shared atlas
         // material named "Glass_1" must not turn the whole car see-through).
         if !wheel, share < 0.25, has(glassWords) || meshesAll(glassWords) { return .glass }
-        if has(["light", "lamp", "led", "emiss", "indicator", "signal", "reflector", "lens"]) || isEmissive(material) {
-            return share < 0.25 ? .lamp : nil
+        // Lamps by name, or by emission on a small part. Importers often copy the base
+        // colour into emission on whole atlases (wheels, body panels): those would glow at night.
+        if !wheel, has(["light", "lamp", "led", "emiss", "indicator", "signal", "reflector", "lens"]), share < 0.25 {
+            return .lamp
         }
+        if !wheel, isEmissive(material), share < 0.06 { return .lamp }
         if has(["tire", "tyre", "rubber"]) { return .rubber }
         if has(["chrome", "rim", "alloy", "exhaust", "steel", "silver", "mirror", "metal_", "badge", "logo"]) {
             return .chrome
