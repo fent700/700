@@ -9,8 +9,8 @@
 //
 // Misses keep the asphalt shader's analytic sky / skyline reflection.
 #include <metal_stdlib>
-#include <SceneKit/scn_metal>
 using namespace metal;
+#include <SceneKit/scn_metal>
 
 struct GdaQuadIn {
     float4 position [[attribute(SCNVertexSemanticPosition)]];
