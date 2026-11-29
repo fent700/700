@@ -26,6 +26,9 @@ final class TriangleSoup {
     /// Geometry that couldn't be read, as nodes positioned in the soup's space.
     private(set) var leftovers: [SCNNode] = []
     private var materialSlots: [ObjectIdentifier: Int32] = [:]
+    /// Names of the nodes / geometries that used each material (same order as
+    /// `materials`), so classification can go by mesh names ("Windshield").
+    private(set) var materialSourceNames: [[String]] = []
 
     var triangleCount: Int { triangleMaterial.count }
 
@@ -37,7 +40,8 @@ final class TriangleSoup {
             guard let geometry = node.geometry else { return }
             let transform = node.simdConvertTransform(matrix_identity_float4x4, to: space)
             let deformed = node.skinner != nil || node.morpher != nil
-            if deformed || !self.append(geometry, transform: transform) {
+            let names = [node.name, geometry.name].compactMap { $0 }.filter { !$0.isEmpty }
+            if deformed || !self.append(geometry, transform: transform, sourceNames: names) {
                 let copy = SCNNode(geometry: geometry)
                 copy.simdTransform = transform
                 copy.castsShadow = node.castsShadow
@@ -48,7 +52,7 @@ final class TriangleSoup {
 
     /// Appends one geometry. Returns false (and adds nothing) if it can't be read.
     @discardableResult
-    func append(_ geometry: SCNGeometry, transform: simd_float4x4) -> Bool {
+    func append(_ geometry: SCNGeometry, transform: simd_float4x4, sourceNames: [String] = []) -> Bool {
         guard let vertexSource = geometry.sources(for: .vertex).first,
               let rawPositions = TriangleSoup.readFloats(vertexSource, components: 3) else { return false }
         let count = vertexSource.vectorCount
@@ -94,6 +98,9 @@ final class TriangleSoup {
                 ? TriangleSoup.fallbackMaterial
                 : geometry.materials[elementIndex % geometry.materials.count]
             let slot = materialSlot(for: material)
+            for name in sourceNames where !materialSourceNames[Int(slot)].contains(name) {
+                materialSourceNames[Int(slot)].append(name)
+            }
             var t = 0
             while t + 2 < list.count {
                 let a = list[t], b = list[t + 1], c = list[t + 2]
@@ -118,6 +125,7 @@ final class TriangleSoup {
         if let slot = materialSlots[key] { return slot }
         let slot = Int32(materials.count)
         materials.append(material)
+        materialSourceNames.append([])
         materialSlots[key] = slot
         return slot
     }
@@ -470,6 +478,7 @@ extension TriangleSoup {
         guard triangleCount > 0, cellSize > 0 else { return result }
         result.materials = materials
         result.materialSlots = materialSlots
+        result.materialSourceNames = materialSourceNames
 
         let inverse = 1 / cellSize
         var cellID: [SIMD3<Int32>: Int32] = [:]

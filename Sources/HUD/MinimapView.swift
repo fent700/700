@@ -7,11 +7,15 @@ import simd
 /// fading toward the rim) and parked-car blips, and a north marker on the rim.
 /// Zooms out with speed.
 ///
-/// Polls `MinimapFeed` at 30 Hz from a TimelineView and draws with Canvas, so
-/// game-loop updates never invalidate the SwiftUI view tree.
+/// Redraws at up to 30 Hz, whenever the game loop has written a new frame:
+/// `MinimapTicker` bumps an observed `tick`, which this view reads, so only the
+/// map's Canvas is invalidated. Reads go into a reused buffer (no allocation).
 struct MinimapView: View {
     let feed: MinimapFeed
     var size: CGFloat = 150
+
+    @State private var ticker = MinimapTicker()
+    @State private var scratch = MinimapScratch()
 
     private static let land = Color(red: 0.13, green: 0.16, blue: 0.17)
     private static let block = Color(red: 0.17, green: 0.2, blue: 0.21)
@@ -20,11 +24,14 @@ struct MinimapView: View {
     private static let sea = Color(red: 0.16, green: 0.36, blue: 0.55)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { _ in
-            Canvas { context, canvasSize in
-                draw(feed.snapshot(), roads: feed.roads, in: &context, size: canvasSize)
-            }
+        let tick = ticker.tick
+        Canvas { context, canvasSize in
+            _ = tick   // the redraw dependency
+            feed.read(into: &scratch.snapshot)
+            draw(scratch.snapshot, roads: feed.roads, in: &context, size: canvasSize)
         }
+        .onAppear { ticker.start(feed: feed) }
+        .onDisappear { ticker.stop() }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(

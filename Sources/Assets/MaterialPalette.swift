@@ -41,6 +41,10 @@ final class MaterialPalette {
     let bark: SCNMaterial
     let wood: SCNMaterial
     let frond: SCNMaterial
+    /// Alpha-cutout leaf cards (`ProceduralTextures.leafCards`, `FoliageShader`): planter shrubs.
+    let leafCards: SCNMaterial
+    /// Mossy wet stone (texture set from Stone_Oxy_Moss_Water_01): plaza bollards.
+    let mossStone: SCNMaterial
     /// Every shrub, hedge and planter-bed top (`FoliageRow`), one material.
     let foliage: SCNMaterial
     let foliageAtlas: PaletteAtlas
@@ -204,6 +208,17 @@ final class MaterialPalette {
             PaletteAtlas.Ramp(SIMD3<Float>(0.22, 0.2, 0.09), SIMD3<Float>(0.46, 0.43, 0.22))    // straw
         ])
         foliage = MaterialPalette.atlasMaterial(foliageAtlas, name: "palette.foliage", roughness: 0.82)
+        let cards = SCNMaterial()
+        cards.name = "palette.leafCards"
+        cards.diffuse.contents = ProceduralTextures.leafCards()
+        cards.diffuse.wrapS = .clamp
+        cards.diffuse.wrapT = .clamp
+        cards.diffuse.mipFilter = .linear
+        FoliageShader.apply(to: cards, cutout: true)
+        cards.roughness.contents = NSNumber(value: 0.62)
+        leafCards = cards
+        mossStone = textured(surfaces.mossStone, tile: 1.1, fallback: UIColor(red: 0.42, green: 0.45, blue: 0.38, alpha: 1),
+                             roughness: 0.55)
 
         awningAtlas = PaletteAtlas([PaletteAtlas.Ramp(SIMD3<Float>(0.98, 0.4, 0.4)),
                                     PaletteAtlas.Ramp(SIMD3<Float>(0.2, 0.75, 0.75)),

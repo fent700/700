@@ -63,6 +63,14 @@ final class AssetLoader: @unchecked Sendable {
         if let spec = manifest.character {
             assets.character = loadCharacter(spec, into: assets)
         }
+        if let file = manifest.weapons.pistolFile, let content = importModel(file, into: assets) {
+            assets.pistol = HeldProps.prepare(content, kind: .pistol)
+            if assets.pistol == nil { assets.warnings.append("\(file): couldn't find the slide / magazine parts.") }
+        }
+        if let file = manifest.weapons.knifeFile, let content = importModel(file, into: assets) {
+            assets.knife = HeldProps.prepare(content, kind: .knife)
+            if assets.knife == nil { assets.warnings.append("\(file): couldn't find the blade / handle parts.") }
+        }
 
         let vehicleCount = max(manifest.vehicles.count, 1)
         for (index, spec) in manifest.vehicles.enumerated() {
@@ -96,6 +104,25 @@ final class AssetLoader: @unchecked Sendable {
     private func loadCharacter(_ spec: CharacterAssetSpec, into assets: GameAssets) -> CharacterAsset? {
         guard let content = importModel(spec.modelFile, into: assets) else { return nil }
 
+        if !spec.hiddenMaterialKeywords.isEmpty {
+            content.enumerateHierarchy { node, _ in
+                let names = (node.geometry?.materials ?? []).map { ($0.name ?? "").lowercased() }
+                if names.contains(where: { name in spec.hiddenMaterialKeywords.contains { name.contains($0) } }) {
+                    node.isHidden = true
+                }
+            }
+        }
+
+        // Skinned model without locomotion clips: animate the skeleton procedurally.
+        let hasClipFiles = spec.walkAnimationFile != nil || spec.jogAnimationFile != nil || spec.sprintAnimationFile != nil
+        var skinned = false
+        content.enumerateHierarchy { node, stop in
+            if node.skinner != nil { skinned = true; stop.pointee = true }
+        }
+        if skinned && !hasClipFiles, let asset = loadProceduralCharacter(content, spec: spec, into: assets) {
+            return asset
+        }
+
         var clips: [LocomotionClip: [SCNAnimationPlayer]] = [:]
         if let idleFile = spec.idleAnimationFile {
             content.enumerateHierarchy { node, _ in node.removeAllAnimations() }
@@ -124,6 +151,42 @@ final class AssetLoader: @unchecked Sendable {
         normalized.node.name = "CharacterModel"
         return CharacterAsset(node: normalized.node, clips: clips, walkClipSpeed: spec.walkClipSpeed,
                               jogClipSpeed: spec.jogClipSpeed, sprintClipSpeed: spec.sprintClipSpeed)
+    }
+
+    /// Sizes the model from its skinned (drawn) vertices, finds the skeleton's
+    /// joints and returns it with a `CharacterRig`. Node bounding boxes of skinned
+    /// meshes are in bind space (Lucia's are ~9 units tall against a ~31-unit
+    /// skeleton), so the normal `normalize` would scale her wrongly.
+    private func loadProceduralCharacter(_ content: SCNNode, spec: CharacterAssetSpec,
+                                         into assets: GameAssets) -> CharacterAsset? {
+        content.enumerateHierarchy { node, _ in node.removeAllAnimations() }
+        let wrapper = SCNNode()
+        wrapper.name = "CharacterModel"
+        wrapper.addChildNode(content)
+        content.simdOrientation = simd_quatf(angle: spec.yawOffsetDegrees * Float.pi / 180, axis: SIMD3<Float>(0, 1, 0))
+
+        func fit() -> Bool {
+            guard let raw = SkinnedBounds.of(content, in: wrapper), raw.max.y - raw.min.y > 1e-4 else { return false }
+            content.simdScale *= spec.height / (raw.max.y - raw.min.y)
+            guard let b = SkinnedBounds.of(content, in: wrapper) else { return false }
+            content.simdPosition += SIMD3<Float>(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2)
+            return true
+        }
+        guard fit(), var rig = CharacterRig.discover(in: content, space: wrapper, height: spec.height) else {
+            assets.warnings.append("\(spec.modelFile): skeleton not recognised; no procedural animation.")
+            return nil
+        }
+        if rig.facesBackward {
+            content.simdOrientation = simd_quatf(angle: .pi, axis: SIMD3<Float>(0, 1, 0)) * content.simdOrientation
+            guard fit(), let turned = CharacterRig.discover(in: content, space: wrapper, height: spec.height) else { return nil }
+            rig = turned
+        }
+        #if DEBUG
+        print("[Assets] character rig: \(rig.report)")
+        #endif
+        rig.update(CharacterRig.Input())
+        return CharacterAsset(node: wrapper, clips: [:], walkClipSpeed: spec.walkClipSpeed,
+                              jogClipSpeed: spec.jogClipSpeed, sprintClipSpeed: spec.sprintClipSpeed, rig: rig)
     }
 
     private func embeddedPlayers(in root: SCNNode) -> [SCNAnimationPlayer] {
@@ -217,7 +280,7 @@ final class AssetLoader: @unchecked Sendable {
                     let bounds = wheelSoup.bounds()
                     let all = Array(0..<wheelSoup.triangleCount)
                     let tuned = VehicleMaterials.tune(wheelSoup.materials, areas: wheelSoup.materialAreas(of: all),
-                                                      wheel: true)
+                                                      sourceNames: wheelSoup.materialSourceNames, wheel: true)
                     wheelParts.append(WheelPart(
                         geometry: wheelSoup.makeGeometry(transform: Transform3D.translation(-bounds.center),
                                                          materialMap: { tuned[ObjectIdentifier($0)] ?? $0 }),
@@ -243,7 +306,7 @@ final class AssetLoader: @unchecked Sendable {
                 bodyTriangles = split.body
                 let wheelTriangles = split.wheels.flatMap { $0.triangles }
                 let tunedWheels = VehicleMaterials.tune(soup.materials, areas: soup.materialAreas(of: wheelTriangles),
-                                                        wheel: true)
+                                                        sourceNames: soup.materialSourceNames, wheel: true)
                 for wheel in split.wheels {
                     wheelParts.append(WheelPart(
                         geometry: soup.makeGeometry(triangles: wheel.triangles,
@@ -263,7 +326,9 @@ final class AssetLoader: @unchecked Sendable {
         let body = SCNNode()
         body.name = "VehicleBody"
         // Clear-coated paint, Fresnel glass, chrome, rubber, trim and lamps (see VehicleMaterials).
-        let tunedBody = VehicleMaterials.tune(soup.materials, areas: soup.materialAreas(of: bodyTriangles), wheel: false)
+        let tunedBody = VehicleMaterials.tune(soup.materials, areas: soup.materialAreas(of: bodyTriangles),
+                                                  sourceNames: soup.materialSourceNames, wheel: false,
+                                                  label: spec.modelFile)
         if let geometry = soup.makeGeometry(triangles: bodyTriangles, transform: recentre,
                                             materialMap: { tunedBody[ObjectIdentifier($0)] ?? $0 }) {
             let node = SCNNode(geometry: geometry)
@@ -272,6 +337,16 @@ final class AssetLoader: @unchecked Sendable {
         }
         for leftover in soup.leftovers {
             leftover.simdTransform = recentre * leftover.simdTransform
+            // Unreadable (skinned / morphed) parts keep their own geometry but
+            // still get tuned, strictly opaque materials (only named glass is see-through).
+            if let geometry = leftover.geometry {
+                geometry.materials = geometry.materials.map { original in
+                    if let tuned = tunedBody[ObjectIdentifier(original)] { return tuned }
+                    let copy = (original.copy() as? SCNMaterial) ?? original
+                    VehicleMaterials.makeOpaque(copy)
+                    return copy
+                }
+            }
             body.addChildNode(leftover)
         }
 
@@ -323,13 +398,154 @@ final class AssetLoader: @unchecked Sendable {
             heroPalm = normalized.node
         }
 
+        progress(0.74, "Loading props and vegetation…")
+        let props = loadCityProps(spec.props, into: assets, lod: lod)
+
         progress(0.78, "Building the city…")
         let builder = CityGridBuilder(spec: spec, palette: palette, landmarks: landmarks,
-                                      buildings: buildings, heroPalm: heroPalm, lodMaterials: lod?.materials)
+                                      buildings: buildings, heroPalm: heroPalm, props: props,
+                                      lodMaterials: lod?.materials)
         let city = builder.build()
         progress(0.9, "City: \(city.triangleCount / 1000)k triangles, ~\(city.drawCallEstimate) draw calls, "
                  + "\(city.chunkLODs.count) LOD chunks")
         return city
+    }
+
+    // MARK: - City props
+
+    /// Loads the optional extra models (see `CityPropsSpec`). Sub-models are
+    /// flattened out of their files by node name (keeping every ancestor's
+    /// transform), then normalised; foliage gets `FoliageShader` (alpha cutout
+    /// where the leaves are PNG cards, double-sided, wind sway).
+    private func loadCityProps(_ spec: CityPropsSpec, into assets: GameAssets, lod: LODLibrary?) -> CityProps {
+        var props = CityProps()
+
+        /// Every geometry under `root` (or under its nodes matching `filter`), as one
+        /// node in `container`'s space.
+        func flatten(_ container: SCNNode, _ roots: [SCNNode]) -> SCNNode? {
+            let soup = TriangleSoup()
+            for root in roots { soup.collect(root, in: container) }
+            guard soup.triangleCount > 0, let geometry = soup.makeGeometry() else { return nil }
+            let node = SCNNode(geometry: geometry)
+            for leftover in soup.leftovers { node.addChildNode(leftover) }
+            return node
+        }
+        func nodes(in root: SCNNode, _ match: (String) -> Bool) -> [SCNNode] {
+            var found: [SCNNode] = []
+            root.enumerateHierarchy { node, _ in
+                guard let name = node.name, match(name) else { return }
+                var ancestor = node.parent
+                while let a = ancestor {
+                    if found.contains(where: { $0 === a }) { return }
+                    ancestor = a.parent
+                }
+                found.append(node)
+            }
+            return found
+        }
+        func unitHeight(_ node: SCNNode) -> SCNNode {
+            AssetLoader.normalize(node, yawDegrees: 0, groundAligned: true) { 1 / max($0.size.y, 0.001) }.node
+        }
+        func matches(_ name: String, _ pattern: String) -> Bool {
+            name.range(of: pattern, options: .regularExpression) != nil
+        }
+
+        if let file = spec.tuftsFile, let content = importModel(file, into: assets) {
+            for part in nodes(in: content, { matches($0, "(?i)^(medium|small|tall)_bush_[0-9]+$") }) {
+                if let flat = flatten(content, [part]) { props.tufts.append(unitHeight(flat)) }
+            }
+        }
+        if let file = spec.fernFile, let content = importModel(file, into: assets), let flat = flatten(content, [content]) {
+            props.ferns.append(unitHeight(flat))
+        }
+        if let file = spec.treesAndBushesFile, let content = importModel(file, into: assets) {
+            for part in nodes(in: content, { matches($0, "^Bush[23]_Baked$") }) {
+                if let flat = flatten(content, [part]) { props.bushes.append(unitHeight(flat)) }
+            }
+            for part in nodes(in: content, { matches($0, "^Tree[0-9]_Baked$") }) {
+                if let flat = flatten(content, [part]) { props.trees.append(unitHeight(flat)) }
+            }
+        }
+        if let file = spec.tallPalmFile, let content = importModel(file, into: assets) {
+            for part in nodes(in: content, { matches($0, "^M_Palm_P2_[0-9]+$") }).prefix(4) {
+                if let flat = flatten(content, [part]) { props.palms.append(unitHeight(flat)) }
+            }
+        }
+        for prototype in props.tufts + props.ferns + props.bushes + props.trees + props.palms {
+            FoliageShader.applyAll(in: prototype)
+            prototype.enumerateHierarchy { node, _ in node.castsShadow = true }
+        }
+        // Trees and tall palms are drawn as instances: simplified at mid range, gone past the far distance.
+        for prototype in props.trees + props.palms {
+            lod?.register(model: prototype, midCellFraction: 0.015, farCellFraction: 0.05, hideWhenFar: true)
+        }
+
+        if let file = spec.rocksFile, let content = importModel(file, into: assets), let flat = flatten(content, [content]) {
+            flat.geometry?.materials.forEach { material in
+                material.roughness.contents = NSNumber(value: 0.82)
+                material.metalness.contents = NSNumber(value: 0)
+            }
+            props.rocks = AssetLoader.normalize(flat, yawDegrees: 0, groundAligned: true) {
+                1 / max($0.size.x, $0.size.z, 0.001)
+            }.node
+        }
+
+        if let file = spec.manholesFile, let content = importModel(file, into: assets) {
+            for part in nodes(in: content, { matches($0, "^Plane_04[234]_[0-9]+$") }) {
+                guard let flat = flatten(content, [part]) else { continue }
+                props.manholeCovers.append(AssetLoader.normalize(flat, yawDegrees: 0, groundAligned: true) {
+                    0.8 / max($0.size.x, $0.size.z, 0.001)      // 80 cm covers
+                }.node)
+            }
+            if let grate = nodes(in: content, { matches($0, "^Plane_013_[0-9]+$") }).first,
+               let flat = flatten(content, [grate]) {
+                props.drainGrate = AssetLoader.normalize(flat, yawDegrees: 0, groundAligned: true) {
+                    0.75 / max($0.size.x, $0.size.z, 0.001)
+                }.node
+            }
+            for prop in props.manholeCovers + [props.drainGrate].compactMap({ $0 }) {
+                prop.enumerateHierarchy { node, _ in node.castsShadow = false }
+            }
+        }
+
+        if let file = spec.houseFile, let content = importModel(file, into: assets) {
+            // The file includes a big flat lot: drop near-ground, upward-facing triangles.
+            let soup = TriangleSoup()
+            soup.collect(content, in: content)
+            let bounds = soup.bounds()
+            let floorLimit = bounds.min.y + bounds.size.y * 0.03
+            var keep: [Int] = []
+            for t in 0..<soup.triangleCount {
+                let a = soup.positions[Int(soup.indices[t * 3])], b = soup.positions[Int(soup.indices[t * 3 + 1])]
+                let c = soup.positions[Int(soup.indices[t * 3 + 2])]
+                let n = simd_cross(b - a, c - a)
+                let flatGround = max(a.y, b.y, c.y) < floorLimit && simd_length(n) > 0 && abs(simd_normalize(n).y) > 0.9
+                if !flatGround { keep.append(t) }
+            }
+            if let geometry = soup.makeGeometry(triangles: keep, transform: matrix_identity_float4x4) {
+                props.house = AssetLoader.normalize(SCNNode(geometry: geometry), yawDegrees: 0, groundAligned: true) {
+                    8.5 / max($0.size.y, 0.001)                  // stilts to roof ridge
+                }.node
+            }
+        }
+
+        if let file = spec.towerFile, let content = importModel(file, into: assets) {
+            nodes(in: content, { $0.hasPrefix("Plane") }).forEach { $0.removeFromParentNode() }   // its ground plane
+            if let flat = flatten(content, [content]) {
+                props.tower = AssetLoader.normalize(flat, yawDegrees: 0, groundAligned: true) {
+                    12 / max($0.size.y, 0.001)
+                }.node
+            }
+        }
+        for prop in [props.house, props.tower, props.rocks].compactMap({ $0 }) {
+            prop.enumerateHierarchy { node, _ in node.castsShadow = true }
+        }
+        #if DEBUG
+        print("[Assets] props: tufts \(props.tufts.count), ferns \(props.ferns.count), bushes \(props.bushes.count), "
+              + "trees \(props.trees.count), palms \(props.palms.count), rocks \(props.rocks != nil), "
+              + "manholes \(props.manholeCovers.count), house \(props.house != nil), tower \(props.tower != nil)")
+        #endif
+        return props
     }
 
     /// Cuts one kit file into building prototypes (base at 0, centred, footprint-aligned).

@@ -36,6 +36,8 @@ struct SurfaceTextures {
     var rustyMetal = "rusty_metal_04"
     var bark = "eucalyptus_bark"
     var wood = "raw_wooden_floor_01"
+    /// Mossy wet stone (from Stone_Oxy_Moss_Water_01): sphere bollards round the plaza.
+    var mossStone = "stone_moss_water"
 }
 
 struct CharacterAssetSpec {
@@ -52,6 +54,35 @@ struct CharacterAssetSpec {
     var walkClipSpeed: Float = 1.6
     var jogClipSpeed: Float = 3.4
     var sprintClipSpeed: Float = 5.5
+    /// Meshes whose material names contain any of these are hidden (Lucia's
+    /// model carries a gun in her hand; the separate Glock is used instead).
+    var hiddenMaterialKeywords: [String] = []
+}
+
+/// Hand-held props, equipped from the HUD's weapon button.
+struct WeaponAssetSpec {
+    var pistolFile: String? = "weapons/glock_9mm.usdz"
+    var knifeFile: String? = "weapons/tactical_knife.usdz"
+}
+
+/// Extra models dressed around the city (all optional: anything missing is skipped).
+struct CityPropsSpec {
+    /// Alpha-card grass / shrub tufts (one file, several bushes): planter strips.
+    var tuftsFile: String? = "vegetation/bush_tufts.usdz"
+    /// Fern bush: parks and plaza planters.
+    var fernFile: String? = "vegetation/bush_fern.usdz"
+    /// Pack with `Bush2/3_Baked` and `Tree1/2/3_Baked` nodes: parks.
+    var treesAndBushesFile: String? = "vegetation/trees_and_bushes.usdz"
+    /// A field of `M_Palm_P2_n` palms; a few become variants for the beach and parks.
+    var tallPalmFile: String? = "vegetation/palm_tall.usdz"
+    /// Rock pile (decimated offline to ~22k triangles): beach and parks.
+    var rocksFile: String? = "props/rocks/rocks_davia.obj"
+    /// Manhole covers and a drain grate: roads.
+    var manholesFile: String? = "props/manholes.usdz"
+    /// Jason's stilt house: on the beach.
+    var houseFile: String? = "city/landmarks/jasons_house.usdz"
+    /// Guard tower: the industrial yard.
+    var towerFile: String? = "city/landmarks/guard_tower.usdz"
 }
 
 struct VehicleAssetSpec {
@@ -106,10 +137,12 @@ struct CityAssetSpec {
     var beach = true
     var industrialYard = true
     var seed: UInt64 = 6
+    var props = CityPropsSpec()
 }
 
 struct AssetManifest {
     var character: CharacterAssetSpec?
+    var weapons = WeaponAssetSpec()
     var vehicles: [VehicleAssetSpec]
     var city: CityAssetSpec?
     var surfaces = SurfaceTextures()
@@ -117,9 +150,10 @@ struct AssetManifest {
     var materialOverrides: [String: TextureSetSpec] = [:]
 
     static let current = AssetManifest(
-        // Rigged worker; its file only contains an idle ("wait") clip. Add walk/run
-        // clips here when you have them; until then movement uses a procedural bob.
-        character: CharacterAssetSpec(modelFile: "character/worker.usdz"),
+        // Lucia: skinned (215 joints) but no clips, so `CharacterRig` animates her
+        // procedurally. Add walk / jog / sprint clip files here to use clips instead.
+        character: CharacterAssetSpec(modelFile: "character/lucia.usdz", height: 1.68,
+                                      hiddenMaterialKeywords: ["weapon"]),
         vehicles: [
             VehicleAssetSpec(displayName: "Huracán EVO Spyder",
                              modelFile: "vehicles/huracan_evo_spyder.usdz",
@@ -137,7 +171,11 @@ struct AssetManifest {
             VehicleAssetSpec(displayName: "Land Explorer",
                              modelFile: "vehicles/land_explorer.usdz",
                              handling: .offroad, length: 4.85,
-                             spawnPosition: SIMD3<Float>(-16.1, 0, -8), spawnYawDegrees: 0)
+                             spawnPosition: SIMD3<Float>(-16.1, 0, -8), spawnYawDegrees: 0),
+            VehicleAssetSpec(displayName: "VCPD Buffalo STX",
+                             modelFile: "vehicles/vcpd_buffalo_stx.usdz",
+                             handling: .sports, length: 5.1,
+                             spawnPosition: SIMD3<Float>(16.1, 0, -1), spawnYawDegrees: 180)
         ],
         city: CityAssetSpec(
             kits: [

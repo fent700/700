@@ -17,6 +17,8 @@ struct InputSnapshot {
     // One-shot presses (cleared after each frame)
     var jumpPressed = false
     var interactPressed = false
+    /// Cycle the held weapon (unarmed → pistol → knife).
+    var weaponPressed = false
 }
 
 /// Thread-safe bridge between the HUD (main thread) and the game loop
@@ -35,6 +37,7 @@ final class InputState {
     func setHandbrake(_ isHeld: Bool) { lock.withLock { current.handbrake = isHeld } }
     func pressJump() { lock.withLock { current.jumpPressed = true } }
     func pressInteract() { lock.withLock { current.interactPressed = true } }
+    func pressWeapon() { lock.withLock { current.weaponPressed = true } }
 
     // MARK: Game side (render thread)
 
@@ -45,6 +48,7 @@ final class InputState {
             current.look = .zero
             current.jumpPressed = false
             current.interactPressed = false
+            current.weaponPressed = false
             return snapshot
         }
     }

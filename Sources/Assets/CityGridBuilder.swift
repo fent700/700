@@ -62,6 +62,10 @@ private final class CityChunk {
     /// Flat ground (asphalt, road paint, sidewalk slabs, grass, sand, water): receives
     /// shadows but is left out of the shadow passes entirely.
     let ground = MeshBuilder()
+    /// Shrubs and leaf cards: batched on their own, never vertex-cluster simplified
+    /// (it would turn alpha cards into slabs), hidden beyond the far LOD distance.
+    let foliage = SCNNode()
+    let leafCards = MeshBuilder()
     /// Buildings, slabs, walls.
     var structures = ColliderSet()
     /// Palm trunks and lamp posts (cylinders, bouncier).
@@ -102,6 +106,10 @@ final class CityGridBuilder {
     private let tallBuildings: [KitPrototype]
     private let lowBuildings: [KitPrototype]
     private let heroPalm: SCNNode?
+    private let props: CityProps
+    /// Heavy foliage models are rationed (triangle budget): ferns ~17k, pack bushes ~11k triangles each.
+    private var fernBudget = 14
+    private var bushBudget = 16
     /// When set, every chunk also gets mid / far LOD meshes (see LODSystem).
     private let lodMaterials: LODMaterials?
 
@@ -136,8 +144,10 @@ final class CityGridBuilder {
     private let shoreX: Float = 190
 
     init(spec: CityAssetSpec, palette: MaterialPalette, landmarks: [KitPrototype],
-         buildings: [KitPrototype], heroPalm: SCNNode?, lodMaterials: LODMaterials? = nil) {
+         buildings: [KitPrototype], heroPalm: SCNNode?, props: CityProps = CityProps(),
+         lodMaterials: LODMaterials? = nil) {
         self.spec = spec
+        self.props = props
         self.lodMaterials = lodMaterials
         self.palette = palette
         self.landmarks = landmarks
@@ -160,6 +170,7 @@ final class CityGridBuilder {
             }
         }
         paintRoads()
+        placeManholes()
         if spec.beach { buildBeach() }
         if spec.industrialYard { buildIndustrialYard() }
         buildOuterBoulevards()
@@ -208,6 +219,21 @@ final class CityGridBuilder {
                 bounds.formUnion(batched.soup.bounds())
                 if let lodMaterials, let geometryNode = batched.geometryNode, let high = geometryNode.geometry {
                     bindings.append((geometryNode, makeLODSet(high: high, soup: batched.soup, materials: lodMaterials)))
+                }
+            }
+
+            // Foliage: its own batch; full detail out to the far distance, then hidden.
+            if let cards = chunk.leafCards.makeNode(name: "\(name).leafCards") {
+                chunk.foliage.addChildNode(cards)
+            }
+            if !chunk.foliage.childNodes.isEmpty {
+                let batched = StaticBatcher.batch(chunk.foliage, name: "\(name).foliage")
+                root.addChildNode(batched.node)
+                drawCalls += batched.drawCalls
+                triangles += batched.triangles
+                bounds.formUnion(batched.soup.bounds())
+                if lodMaterials != nil, let geometryNode = batched.geometryNode, let high = geometryNode.geometry {
+                    bindings.append((geometryNode, LODGeometrySet(high: high, mid: nil, far: nil, hideWhenFar: true)))
                 }
             }
 
@@ -631,7 +657,17 @@ final class CityGridBuilder {
                 }
                 chunk.addCollider(size: SIMD3<Float>(2.6, 0.6, 2.6), center: planter + SIMD3<Float>(0, 0.3, 0))
                 zones.addParcel(center: planter, size: SIMD2<Float>(2.4, 2.4), palms: false, shrubs: true)
-                addShrub(at: planter + SIMD3<Float>(0, 0.6, 0), radius: 1.0, flowering: true)
+                addShrub(at: planter + SIMD3<Float>(0, 0.6, 0), radius: 1.0, flowering: sx * sz < 0, setting: .garden)
+            }
+        }
+        // Mossy stone sphere bollards along the plaza edge, leaving the crossings open.
+        for side in 0..<4 {
+            let normal = [SIMD3<Float>(1, 0, 0), SIMD3<Float>(-1, 0, 0), SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, -1)][side]
+            let along = SIMD3<Float>(abs(normal.z), 0, abs(normal.x))
+            for t: Float in [-8.2, -6.2, -4.2, 4.2, 6.2, 8.2] {
+                let base = floor + normal * 11.6 + along * t
+                builder.addSphere(center: base + SIMD3<Float>(0, 0.34, 0), radius: 0.34, material: palette.mossStone)
+                chunk.poles.addCylinder(radius: 0.34, height: 0.68, base: base)
             }
         }
         dressStreetEdges(center, lush: false)
@@ -665,7 +701,11 @@ final class CityGridBuilder {
             for _ in 0..<3 {     // a few tries: the zones reject spots on the paths
                 let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0,
                                      Float.random(in: -span...span, using: &rng))
-                if addPalm(at: lawn + p, height: Float.random(in: 7...12, using: &rng), hero: false) { break }
+                if !props.palms.isEmpty, Float.random(in: 0...1, using: &rng) < 0.5 {
+                    let palm = props.palms[Int.random(in: 0..<props.palms.count, using: &rng)]
+                    if addTreeInstance(palm, at: lawn + p, height: Float.random(in: 8...11, using: &rng),
+                                       trunk: 0.22, crown: 2.4) { break }
+                } else if addPalm(at: lawn + p, height: Float.random(in: 7...12, using: &rng), hero: false) { break }
             }
         }
         for _ in 0..<26 {
@@ -673,11 +713,31 @@ final class CityGridBuilder {
                 let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0,
                                      Float.random(in: -span...span, using: &rng))
                 if addShrub(at: lawn + p, radius: Float.random(in: 0.6...1.3, using: &rng),
-                            flowering: Float.random(in: 0...1, using: &rng) < 0.3) { break }
+                            flowering: Float.random(in: 0...1, using: &rng) < 0.3, setting: .garden) { break }
             }
         }
         for (bench, yaw) in benches {
             chunk.builder.addBox(base: bench, size: SIMD3<Float>(2.2, 0.45, 0.6), yaw: yaw, side: palette.wood)
+        }
+        // Two shade trees and a rock garden.
+        for k in 0..<min(2, props.trees.count) {
+            for _ in 0..<4 {
+                let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0, Float.random(in: -span...span, using: &rng))
+                if addTreeInstance(props.trees[(k + Int(center.x / 40 + 7)) % props.trees.count], at: lawn + p,
+                                   height: Float.random(in: 6...8, using: &rng), trunk: 0.3, crown: 2.6) { break }
+            }
+        }
+        if let rocks = props.rocks {
+            let corner = lawn + SIMD3<Float>(span - 1.2, 0, -(span - 1.2)) * (center.z > 0 ? -1 : 1)
+            if zones.allows(.shrub, at: corner, radius: 1.3) {
+                let size: Float = 2.6
+                placeStatic(rocks, at: corner - SIMD3<Float>(0, 0.08, 0), yaw: Float.random(in: 0..<6.28, using: &rng),
+                            scale: size)
+                let extent = footprint(of: rocks, scale: size)
+                chunk.addCollider(size: SIMD3<Float>(extent.x * 0.7, extent.y, extent.z * 0.7),
+                                  center: corner + SIMD3<Float>(0, extent.y / 2, 0))
+                zones.addExclusion(center: corner, size: SIMD2<Float>(extent.x, extent.z))
+            }
         }
     }
 
@@ -769,22 +829,88 @@ final class CityGridBuilder {
         return true
     }
 
-    /// Places a layered foliage cluster if the zones allow its whole footprint.
+    enum ShrubSetting {
+        /// Street planter strips: grass tufts and leaf-card shrubs.
+        case planter
+        /// Parks and the plaza: ferns and the bush pack too.
+        case garden
+    }
+
+    /// Places a shrub if the zones allow its whole footprint: a loaded bush model
+    /// (fern, pack bush or grass tuft, instanced into the chunk's foliage batch) or
+    /// a procedural leaf-card cluster. Flowering shrubs are bougainvillea / hibiscus cards.
     @discardableResult
-    private func addShrub(at position: SIMD3<Float>, radius: Float, flowering: Bool) -> Bool {
+    private func addShrub(at position: SIMD3<Float>, radius: Float, flowering: Bool,
+                          setting: ShrubSetting = .planter) -> Bool {
         guard zones.allows(.shrub, at: position, radius: radius * 0.9) else { return false }
-        let greens = MaterialPalette.FoliageRow.greens.map { $0.rawValue }
-        var flowers: Int?
-        if flowering {
-            let flower: MaterialPalette.FoliageRow = Float.random(in: 0...1, using: &rng) < 0.75 ? .bougainvillea : .hibiscus
-            flowers = flower.rawValue
-        }
         let chunk = self.chunk(at: position)
-        let bounds = chunk.builder.addFoliageCluster(base: position, radius: radius, material: palette.foliage,
-                                                     atlas: palette.foliageAtlas, greens: greens, flowers: flowers,
-                                                     using: &rng)
-        chunk.blockers.addSphere(radius: bounds.1 * 0.8, center: bounds.0)
+        let yaw = Float.random(in: 0..<(2 * Float.pi), using: &rng)
+        let roll = Float.random(in: 0...1, using: &rng)
+        var prototype: SCNNode?
+        var height = radius * 1.7
+        if !flowering, setting == .garden, fernBudget > 0, let fern = props.ferns.first, roll < 0.3 {
+            prototype = fern
+            height = radius * 1.4
+            fernBudget -= 1
+        } else if !flowering, setting == .garden, bushBudget > 0, !props.bushes.isEmpty, roll < 0.55 {
+            prototype = props.bushes[Int.random(in: 0..<props.bushes.count, using: &rng)]
+            height = radius * 1.6
+            bushBudget -= 1
+        } else if !flowering, !props.tufts.isEmpty, roll < (setting == .planter ? 0.6 : 0.75) {
+            prototype = props.tufts[Int.random(in: 0..<props.tufts.count, using: &rng)]
+            height = radius * Float.random(in: 2.0...2.8, using: &rng)
+        }
+        if let prototype {
+            let instance = prototype.clone()
+            instance.simdTransform = Transform3D.place(position: position, yaw: yaw, scale: height)
+            chunk.foliage.addChildNode(instance)
+        } else {
+            let cell = flowering ? (Float.random(in: 0...1, using: &rng) < 0.7 ? 2 : 3)
+                                 : Int.random(in: 0...1, using: &rng)
+            chunk.leafCards.addLeafCards(base: position, radius: radius, height: height, cell: cell,
+                                         material: palette.leafCards, using: &rng)
+        }
+        chunk.blockers.addSphere(radius: max(radius, height * 0.5) * 0.8, center: position + SIMD3<Float>(0, height * 0.5, 0))
         return true
+    }
+
+    /// A loaded tree or tall palm, drawn as an instance with its own LOD (see
+    /// `LODLibrary`). Trunk collider for cars, crown blocker for the camera.
+    @discardableResult
+    private func addTreeInstance(_ prototype: SCNNode, at position: SIMD3<Float>, height: Float, trunk: Float,
+                                 crown: Float) -> Bool {
+        guard zones.allows(.palm, at: position, radius: 0.3) else { return false }
+        let instance = prototype.clone()
+        instance.simdTransform = Transform3D.place(position: position,
+                                                   yaw: Float.random(in: 0..<(2 * Float.pi), using: &rng),
+                                                   scale: height)
+        heroNodes.append(instance)
+        let chunk = self.chunk(at: position)
+        chunk.poles.addCylinder(radius: trunk, height: height * 0.8, base: position)
+        chunk.blockers.addSphere(radius: crown, center: position + SIMD3<Float>(0, height * 0.8, 0))
+        return true
+    }
+
+    /// A static model placed into the chunk's batched geometry (merged by material, with LODs).
+    private func placeStatic(_ prototype: SCNNode, at position: SIMD3<Float>, yaw: Float, scale: Float = 1) {
+        let instance = prototype.clone()
+        instance.simdTransform = Transform3D.place(position: position, yaw: yaw, scale: scale)
+        chunk(at: position).content.addChildNode(instance)
+    }
+
+    /// World-space footprint of a placed prototype (for colliders and exclusions).
+    private func footprint(of prototype: SCNNode, scale: Float) -> SIMD3<Float> {
+        var bounds = AxisBounds()
+        prototype.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            let (boxMin, boxMax) = geometry.boundingBox
+            let a = SIMD3<Float>(boxMin), b = SIMD3<Float>(boxMax)
+            for corner in 0..<8 {
+                let local = SIMD3<Float>(corner & 1 == 0 ? a.x : b.x, corner & 2 == 0 ? a.y : b.y, corner & 4 == 0 ? a.z : b.z)
+                bounds.include(node.simdConvertPosition(local, to: prototype))
+            }
+        }
+        return bounds.size * scale
     }
 
     private func addStreetLamp(at base: SIMD3<Float>, facing: SIMD3<Float>) {
@@ -808,6 +934,26 @@ final class CityGridBuilder {
 
     private func randomAwningUV() -> SIMD2<Float> {
         palette.awningUV(Int.random(in: 0..<MaterialPalette.awningColorCount, using: &rng))
+    }
+
+    /// Manhole covers on the road centre lines, one every other block, so wet
+    /// streets have something to catch the light.
+    private func placeManholes() {
+        guard !props.manholeCovers.isEmpty else { return }
+        let thickness = props.manholeCovers.map { footprint(of: $0, scale: 1).y }.max() ?? 0.02
+        var k = 0
+        for line in roadLines where abs(line) <= cityEdge + spec.roadWidth {
+            for block in -spec.gridRadius...spec.gridRadius where (block + k) % 2 == 0 {
+                let along = Float(block) * pitch + 6.5
+                for alongX in [false, true] {
+                    let position = alongX ? SIMD3<Float>(along, -thickness * 0.55, line)
+                                          : SIMD3<Float>(line, -thickness * 0.55, along)
+                    let cover = props.manholeCovers[(k + block + (alongX ? 1 : 0)) % props.manholeCovers.count]
+                    placeStatic(cover, at: position, yaw: Float.random(in: 0..<6.28, using: &rng))
+                }
+            }
+            k += 1
+        }
     }
 
     // MARK: - Edges of the map
@@ -841,14 +987,47 @@ final class CityGridBuilder {
         }
 
         let sandMin = boardwalkStart + boardwalkWidth + 2
-        // Palms (never shrubs) grow on the sand.
         let sandEnd = shoreX - 12
+
+        // Jason's stilt house on the sand, facing the city.
+        if let house = props.house {
+            let site = SIMD3<Float>(sandMin + 13, 0.01, 52)
+            let yaw = -Float.pi / 2
+            placeStatic(house, at: site, yaw: yaw)
+            let extent = footprint(of: house, scale: 1)
+            let size = SIMD3<Float>(extent.z, extent.y, extent.x)      // rotated a quarter turn
+            chunk(at: site).addCollider(size: SIMD3<Float>(size.x * 0.85, size.y * 0.9, size.z * 0.85),
+                                        center: site + SIMD3<Float>(0, size.y * 0.45, 0))
+            zones.addExclusion(center: site, size: SIMD2<Float>(size.x + 3, size.z + 3))
+        }
+        // Rock piles at the waterline.
+        if let rocks = props.rocks {
+            for (k, z) in [Float(-70), 20, 140].enumerated() {
+                let site = SIMD3<Float>(shoreX - 4 - Float(k), -0.15, z)
+                let size = Float.random(in: 6...8, using: &rng)
+                placeStatic(rocks, at: site, yaw: Float.random(in: 0..<6.28, using: &rng), scale: size)
+                let extent = footprint(of: rocks, scale: size)
+                chunk(at: site).addCollider(size: SIMD3<Float>(extent.x * 0.7, extent.y, extent.z * 0.7),
+                                            center: site + SIMD3<Float>(0, extent.y / 2, 0))
+                zones.addExclusion(center: site, size: SIMD2<Float>(extent.x + 2, extent.z + 2))
+            }
+        }
+        // Palms (never shrubs) grow on the sand.
         zones.addParcel(center: SIMD3<Float>((sandMin + sandEnd) / 2, 0, 0),
                         size: SIMD2<Float>(sandEnd - sandMin + 1, 2 * half - 14), palms: true, shrubs: false)
         for _ in 0..<34 {
             let p = SIMD3<Float>(Float.random(in: sandMin...sandEnd, using: &rng), 0.01,
                                  Float.random(in: (-half + 8)...(half - 8), using: &rng))
             addPalm(at: p, height: Float.random(in: 8...13, using: &rng), hero: false)
+        }
+        // Tall slender palms round the house and along the boardwalk.
+        if !props.palms.isEmpty {
+            for _ in 0..<12 {
+                let p = SIMD3<Float>(Float.random(in: sandMin...sandEnd, using: &rng), 0.01,
+                                     Float.random(in: 0...110, using: &rng))
+                addTreeInstance(props.palms[Int.random(in: 0..<props.palms.count, using: &rng)], at: p,
+                                height: Float.random(in: 10...14, using: &rng), trunk: 0.2, crown: 2.6)
+            }
         }
         for _ in 0..<18 {
             let p = SIMD3<Float>(Float.random(in: (sandMin + 6)...(shoreX - 6), using: &rng), 0.01,
@@ -923,6 +1102,15 @@ final class CityGridBuilder {
             yard.addCollider(size: size, center: base + SIMD3<Float>(0, size.y / 2, 0))
         }
 
+        // Guard tower in the middle of the yard.
+        let towerSite = SIMD3<Float>(-172, 0.01, 0)
+        if let tower = props.tower {
+            placeStatic(tower, at: towerSite, yaw: 0.4)
+            let extent = footprint(of: tower, scale: 1)
+            chunk(at: towerSite).addCollider(size: SIMD3<Float>(extent.x * 0.75, extent.y, extent.z * 0.75),
+                                             center: towerSite + SIMD3<Float>(0, extent.y / 2, 0))
+        }
+
         let containerSize = SIMD3<Float>(2.44, 2.59, 6.06)
         var cx = -190 as Float
         while cx < yardEnd - 6 {
@@ -931,7 +1119,8 @@ final class CityGridBuilder {
                 let insideWarehouse = warehouses.contains { base, size in
                     abs(cx - base.x) < size.x / 2 + 3 && abs(cz - base.z) < size.z / 2 + 5
                 }
-                if !insideWarehouse, Float.random(in: 0...1, using: &rng) < 0.7 {
+                let nearTower = props.tower != nil && abs(cx - towerSite.x) < 7 && abs(cz - towerSite.z) < 8
+                if !insideWarehouse, !nearTower, Float.random(in: 0...1, using: &rng) < 0.7 {
                     let stack = Int.random(in: 1...3, using: &rng)
                     let base = SIMD3<Float>(cx, 0, cz)
                     let yard = self.chunk(at: base)
@@ -975,7 +1164,7 @@ final class CityGridBuilder {
             while x <= cityEdge {
                 addPalm(at: SIMD3<Float>(x, curb, sign * start), height: Float.random(in: 8...12, using: &rng), hero: false)
                 addShrub(at: SIMD3<Float>(x + 4, curb, sign * start), radius: 0.8,
-                         flowering: Float.random(in: 0...1, using: &rng) < 0.4)
+                         flowering: Float.random(in: 0...1, using: &rng) < 0.4, setting: .garden)
                 x += 9
             }
             // Parking bays.

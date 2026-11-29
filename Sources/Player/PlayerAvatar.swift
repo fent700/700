@@ -9,7 +9,11 @@ import simd
 /// (pivoting at the feet) banks into turns and leans with acceleration. The
 /// visor marks the front (local +Z).
 ///
-/// Secondary motion:
+/// A character with a `CharacterRig` (Lucia) is animated joint by joint
+/// procedurally: walk / jog / sprint / idle / air, head look, weapon poses;
+/// the held weapon (`HeldProps`) follows her right hand.
+///
+/// Secondary motion (clip-based characters):
 /// - procedural walk when the model has no walk / run clips: step cadence
 ///   matched to ground speed (≈ 1.5 → 3 steps/s), bob and sway that grow with speed
 /// - `footstepBob` for the camera's subtle footstep micro-bob, in step with the walk
@@ -24,6 +28,11 @@ final class PlayerAvatar {
     /// Capsule + visor shown until (or unless) a character model is attached.
     private var placeholderParts: [SCNNode] = []
     private var animator: CharacterAnimator?
+    private var rig: CharacterRig?
+    private var held: [(kind: CharacterRig.Weapon, node: SCNNode)] = []
+    /// What the character holds (set by the controller).
+    var weapon: CharacterRig.Weapon = .none
+    var hasWeapons: Bool { !held.isEmpty }
     /// The attached model, bobbed procedurally when it has no walk/run clips.
     private var model: SCNNode?
     private var proceduralWalk = false
@@ -82,9 +91,26 @@ final class PlayerAvatar {
         model.enumerateHierarchy { child, _ in child.castsShadow = true }
         leanNode.addChildNode(model)
         self.model = model
+        if let rig = character.rig {
+            self.rig = rig
+            proceduralWalk = false
+            return
+        }
         animator = CharacterAnimator(asset: character)
         proceduralWalk = (character.clips[.walk] ?? []).isEmpty && (character.clips[.jog] ?? []).isEmpty
         installLookConstraints(in: model)
+    }
+
+    /// Adds the held props (hidden until equipped). Only for rigged characters.
+    func attachWeapons(pistol: SCNNode?, knife: SCNNode?) {
+        guard rig != nil, let model else { return }
+        for (kind, prototype) in [(CharacterRig.Weapon.pistol, pistol), (.knife, knife)] {
+            guard let prototype else { continue }
+            let node = prototype.clone()
+            node.isHidden = true
+            model.addChildNode(node)
+            held.append((kind, node))
+        }
     }
 
     /// Drives the locomotion blend (or the procedural walk) and the footstep bob.
@@ -92,6 +118,19 @@ final class PlayerAvatar {
         animator?.update(groundSpeed: groundSpeed, isSprinting: isSprinting,
                          isGrounded: isGrounded, deltaTime: deltaTime)
         updateWalkCycle(groundSpeed: groundSpeed, isGrounded: isGrounded, deltaTime: deltaTime)
+        guard let rig else { return }
+        rig.update(CharacterRig.Input(speed: groundSpeed, grounded: isGrounded, verticalSpeed: 0,
+                                      lookYaw: look.headYaw + look.spineYaw, weapon: weapon, deltaTime: deltaTime))
+        if !held.isEmpty {
+            let hand = rig.position(of: rig.arms[1].end)
+            let elbow = rig.position(of: rig.arms[1].mid)
+            for item in held {
+                let visible = item.kind == weapon
+                if item.node.isHidden == visible { item.node.isHidden = !visible }
+                guard visible else { continue }
+                HeldProps.place(item.node, kind: item.kind == .pistol ? .pistol : .knife, hand: hand, elbow: elbow)
+            }
+        }
     }
 
     /// Step cadence from speed (≈ 1.5 steps/s strolling, ≈ 3 sprinting): drives the

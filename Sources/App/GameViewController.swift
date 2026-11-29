@@ -105,7 +105,7 @@ final class GameViewController: UIViewController {
 
         let world = GameWorld(assets: assets)
         let player = PlayerController(world: world, spawnPoint: world.playerSpawnPoint,
-                                      character: assets.character)
+                                      character: assets.character, pistol: assets.pistol, knife: assets.knife)
         self.world = world
         self.player = player
 

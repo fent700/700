@@ -3,9 +3,10 @@ import simd
 
 /// Hand-off between the game loop (writer, every frame) and the SwiftUI
 /// minimap (reader, 30 Hz on the main thread). Deliberately not an
-/// ObservableObject: the minimap polls it from a TimelineView, so publishing
-/// never triggers SwiftUI diffing. Fixed-capacity storage, so the writer side
-/// doesn't allocate.
+/// ObservableObject: `MinimapTicker` polls `generation` from a display link and
+/// bumps one observable counter only when a new frame was written, so the map
+/// redraws exactly when the world moved. Fixed-capacity storage on both sides:
+/// neither the writer nor `read(into:)` allocates.
 final class MinimapFeed: @unchecked Sendable {
     enum BlipKind: UInt8 {
         case traffic
@@ -44,6 +45,10 @@ final class MinimapFeed: @unchecked Sendable {
     private var blips = ContiguousArray<Blip>(repeating: Blip(), count: MinimapFeed.capacity)
     private var blipCount = 0
     private var staticRoads: RoadNetwork?
+    private var frameGeneration: UInt64 = 0
+
+    /// Bumped by every `begin`; the ticker compares it to decide whether to redraw.
+    var generation: UInt64 { lock.withLock { frameGeneration } }
 
     /// Static map content, set once when the world is built.
     var roads: RoadNetwork? {
@@ -62,6 +67,7 @@ final class MinimapFeed: @unchecked Sendable {
         self.cameraForward = MinimapFeed.flat(cameraForward, fallback: self.cameraForward)
         self.speedKmh = speedKmh
         blipCount = 0
+        frameGeneration &+= 1
         lock.unlock()
     }
 
@@ -76,6 +82,20 @@ final class MinimapFeed: @unchecked Sendable {
     }
 
     // MARK: Reader (main thread)
+
+    /// Copies the latest frame into `snapshot` without allocating (its blip
+    /// array keeps its capacity between calls).
+    func read(into snapshot: inout Snapshot) {
+        lock.lock()
+        snapshot.isLive = live
+        snapshot.player = player
+        snapshot.heading = heading
+        snapshot.cameraForward = cameraForward
+        snapshot.speedKmh = speedKmh
+        snapshot.blips.removeAll(keepingCapacity: true)
+        for i in 0..<blipCount { snapshot.blips.append(blips[i]) }
+        lock.unlock()
+    }
 
     func snapshot() -> Snapshot {
         lock.withLock {

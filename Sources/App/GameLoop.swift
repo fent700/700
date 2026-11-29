@@ -73,7 +73,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         // Cheap early-out: only build a snapshot (strings and all) when it may be sent.
         let mode = player.controlMode
         if time - lastPublishTime < hudPublishInterval, mode == lastPublished.mode,
-           player.interactPrompt == lastPublished.interactPrompt { return }
+           player.interactPrompt == lastPublished.interactPrompt, player.weapon == lastPublished.weapon { return }
 
         if time - lastMemorySampleTime >= 1 {
             memoryMB = MemoryUsage.footprintMB()
@@ -82,6 +82,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
 
         let snapshot = HUDSnapshot(mode: player.controlMode,
                                    interactPrompt: player.interactPrompt,
+                                   weapon: player.weapon,
+                                   hasWeapons: player.hasWeapons,
                                    speedKmh: Int(abs(player.vehicleSpeedKmh).rounded()),
                                    fps: frameRate.fps,
                                    memoryMB: memoryMB,

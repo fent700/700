@@ -4,8 +4,9 @@ import SwiftUI
 ///
 /// - Left ~45%: dynamic thumbstick (walk on foot, steer in a car).
 /// - Rest of the screen: drag to orbit the camera 360°.
-/// - Bottom right: context buttons (Sprint/Jump on foot, Handbrake/Brake/Gas
-///   in a car) plus Enter/Exit when available.
+/// - Bottom right: monochrome glyph buttons, no words (Sprint / Jump and the
+///   weapon switch on foot, Handbrake / Brake / Gas in a car) plus Enter / Exit
+///   when available.
 /// - Top left: FPS, clock, memory, draw calls, LOD levels, render path, thermal tier.
 ///   Top centre: speed while driving. Top right: minimap.
 struct HUDView: View {
@@ -61,7 +62,8 @@ struct HUDView: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    ActionCluster(mode: snapshot.mode, interactPrompt: snapshot.interactPrompt, input: input)
+                    ActionCluster(mode: snapshot.mode, interactPrompt: snapshot.interactPrompt,
+                                  weapon: snapshot.weapon, hasWeapons: snapshot.hasWeapons, input: input)
                 }
             }
             .padding(.trailing, 20)
@@ -74,45 +76,62 @@ struct HUDView: View {
     }
 }
 
-/// Mode-dependent buttons in the bottom-right corner.
+/// Mode-dependent buttons in the bottom-right corner: monochrome glyphs only
+/// (see `HUDButtonFace`), arranged in a loose arc round the thumb.
 private struct ActionCluster: View {
     let mode: ControlMode
     let interactPrompt: String?
+    let weapon: Int
+    let hasWeapons: Bool
     let input: InputState
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 14) {
-            if let interactPrompt {
-                PressButton(title: interactPrompt,
-                            systemImage: mode == .driving ? "figure.walk" : "car.fill",
-                            tint: .yellow, diameter: 72) {
-                    input.pressInteract()
+            HStack(spacing: 14) {
+                if mode == .onFoot, hasWeapons {
+                    PressButton(title: "Switch weapon", glyph: weaponGlyph, diameter: 60) {
+                        input.pressWeapon()
+                    }
+                }
+                if let interactPrompt {
+                    PressButton(title: interactPrompt,
+                                glyph: .symbol(mode == .driving ? "figure.walk" : "car.fill"), diameter: 64) {
+                        input.pressInteract()
+                    }
                 }
             }
 
             switch mode {
             case .onFoot:
                 HStack(alignment: .bottom, spacing: 16) {
-                    HoldButton(title: "Sprint", systemImage: "figure.run", tint: .blue, diameter: 72) {
+                    HoldButton(title: "Sprint", glyph: .symbol("figure.run"), diameter: 70) {
                         input.setSprint($0)
                     }
-                    PressButton(title: "Jump", systemImage: "arrow.up", tint: .green, diameter: 84) {
+                    PressButton(title: "Jump", glyph: .symbol("arrow.up"), diameter: 84) {
                         input.pressJump()
                     }
                 }
             case .driving:
                 HStack(alignment: .bottom, spacing: 14) {
-                    HoldButton(title: "Handbrake", systemImage: "exclamationmark.circle", tint: .orange, diameter: 70) {
+                    HoldButton(title: "Handbrake", glyph: .symbol("exclamationmark.brakesignal"), diameter: 66) {
                         input.setHandbrake($0)
                     }
-                    HoldButton(title: "Brake", systemImage: "arrow.down", tint: .red, diameter: 78) {
+                    HoldButton(title: "Brake", glyph: .symbol("arrowtriangle.down.fill"), diameter: 76) {
                         input.setBrake($0)
                     }
-                    HoldButton(title: "Gas", systemImage: "arrow.up", tint: .green, diameter: 92) {
+                    HoldButton(title: "Gas", glyph: .symbol("arrowtriangle.up.fill"), diameter: 90) {
                         input.setGas($0)
                     }
                 }
             }
+        }
+    }
+
+    private var weaponGlyph: HUDGlyph {
+        switch weapon {
+        case 1: return .pistol
+        case 2: return .knife
+        default: return .symbol("hand.raised.fill")
         }
     }
 }
@@ -219,7 +238,7 @@ private struct LoadingOverlay: View {
                     .foregroundStyle(Color.white)
                 ProgressView(value: min(max(status.progress, 0), 1))
                     .progressViewStyle(.linear)
-                    .tint(Color.orange)
+                    .tint(Color.white)
                     .frame(width: 280)
                 Text(status.message)
                     .font(.system(size: 13, weight: .medium, design: .monospaced))

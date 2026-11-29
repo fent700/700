@@ -122,7 +122,8 @@ final class PlayerController {
     private var transitionDoor = SIMD3<Float>(repeating: 0)
     private var transitionTo = SIMD3<Float>(repeating: 0)
 
-    init(world: GameWorld, spawnPoint: SIMD3<Float>, character: CharacterAsset? = nil) {
+    init(world: GameWorld, spawnPoint: SIMD3<Float>, character: CharacterAsset? = nil,
+         pistol: SCNNode? = nil, knife: SCNNode? = nil) {
         let tuning = PlayerTuning()
         self.tuning = tuning
         self.world = world
@@ -133,6 +134,7 @@ final class PlayerController {
 
         if let character {
             avatar.attach(character)
+            avatar.attachWeapons(pistol: pistol, knife: knife)
         }
         cameraRig.obstructionTest = PlayerController.makeObstructionTest(world: world, radius: tuning.cameraProbeRadius)
         avatar.node.simdPosition = spawnPoint
@@ -142,6 +144,17 @@ final class PlayerController {
     }
 
     // MARK: - HUD-facing state
+
+    /// Held weapon (`CharacterRig.Weapon` raw value).
+    var weapon: Int { avatar.weapon.rawValue }
+    var hasWeapons: Bool { avatar.hasWeapons }
+
+    /// Unarmed → pistol → knife → unarmed.
+    private func cycleWeapon() {
+        let order: [CharacterRig.Weapon] = [.none, .pistol, .knife]
+        let index = order.firstIndex(of: avatar.weapon) ?? 0
+        avatar.weapon = order[(index + 1) % order.count]
+    }
 
     var controlMode: ControlMode {
         if case .driving = state { return .driving }
@@ -199,6 +212,7 @@ final class PlayerController {
 
         switch state {
         case .onFoot:
+            if input.weaponPressed, avatar.hasWeapons { cycleWeapon() }
             updateOnFoot(deltaTime: deltaTime, input: input)
             if input.interactPressed, let vehicle = interactTarget {
                 interactTarget = nil

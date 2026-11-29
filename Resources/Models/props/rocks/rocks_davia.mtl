@@ -1,0 +1,30 @@
+newmtl textureatlas_0
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_0.jpg
+
+newmtl textureatlas_1
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_1.jpg
+
+newmtl textureatlas_2
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_2.jpg
+
+newmtl textureatlas_3
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_3.jpg
+
+newmtl textureatlas_4
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_4.jpg
+
+newmtl textureatlas_5
+Kd 1 1 1
+Ns 10
+map_Kd textureatlas_5.jpg
+

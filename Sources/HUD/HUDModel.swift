@@ -11,6 +11,9 @@ struct HUDSnapshot: Equatable {
     var mode: ControlMode = .onFoot
     /// Context button label ("Enter" / "Exit"), nil to hide it.
     var interactPrompt: String? = nil
+    /// Held weapon (`CharacterRig.Weapon` raw value) and whether any can be held.
+    var weapon: Int = 0
+    var hasWeapons = false
     var speedKmh: Int = 0
     var fps: Int = 0
     var memoryMB: Int = 0

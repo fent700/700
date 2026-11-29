@@ -346,6 +346,91 @@ enum ProceduralTextures {
         return canvas.image()
     }
 
+    /// Leaf cards for shrubs: a 2 × 2 atlas on a transparent background (alpha
+    /// is the cutout mask). Cells: 0 bright tropical, 1 dark glossy,
+    /// 2 green with magenta bougainvillea, 3 green with red hibiscus. Each cell
+    /// is a fan of stems from the bottom centre carrying alternate leaves,
+    /// lighter toward the top, with darker midribs.
+    static func leafCards(size: Int = 512, seed: UInt64 = 41) -> UIImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+        var rng = SeededGenerator(seed: seed)
+        func random(_ range: ClosedRange<CGFloat>) -> CGFloat { CGFloat(Float.random(in: Float(range.lowerBound)...Float(range.upperBound), using: &rng)) }
+        let greens: [[(CGFloat, CGFloat, CGFloat)]] = [
+            [(0.18, 0.46, 0.14), (0.27, 0.58, 0.18), (0.36, 0.66, 0.2)],
+            [(0.08, 0.27, 0.1), (0.12, 0.36, 0.14), (0.18, 0.44, 0.17)],
+            [(0.16, 0.4, 0.13), (0.22, 0.5, 0.16), (0.3, 0.58, 0.19)],
+            [(0.12, 0.34, 0.12), (0.2, 0.45, 0.15), (0.28, 0.54, 0.17)]
+        ]
+        return renderer.image { context in
+            let cg = context.cgContext
+            let cell = CGFloat(size) / 2
+            for c in 0..<4 {
+                let ox = CGFloat(c % 2) * cell, oy = CGFloat(c / 2) * cell
+                cg.saveGState()
+                cg.clip(to: CGRect(x: ox, y: oy, width: cell, height: cell))
+                let root = CGPoint(x: ox + cell / 2, y: oy + cell * 0.99)
+                let stems = 9
+                for stem in 0..<stems {
+                    let lean = -1.2 + 2.4 * CGFloat(stem) / CGFloat(stems - 1) + random(-0.12...0.12)
+                    let length = cell * random(0.62...0.92) * (1 - 0.25 * abs(lean) / 1.2)
+                    let dir = CGPoint(x: sin(lean), y: -cos(lean))
+                    var t: CGFloat = 0.12
+                    var side: CGFloat = 1
+                    while t < 1 {
+                        let p = CGPoint(x: root.x + dir.x * length * t, y: root.y + dir.y * length * t)
+                        let angle = lean - .pi / 2 + side * random(0.55...0.95)
+                        let leafLength = cell * random(0.075...0.12) * (1.15 - 0.45 * t)
+                        let leafWidth = leafLength * random(0.32...0.45)
+                        let shade = greens[c][min(Int(t * 3), 2)]
+                        let jitter = random(-0.04...0.04)
+                        cg.saveGState()
+                        cg.translateBy(x: p.x, y: p.y)
+                        cg.rotate(by: angle)
+                        let leaf = CGMutablePath()
+                        leaf.move(to: .zero)
+                        leaf.addQuadCurve(to: CGPoint(x: leafLength, y: 0), control: CGPoint(x: leafLength * 0.45, y: -leafWidth))
+                        leaf.addQuadCurve(to: .zero, control: CGPoint(x: leafLength * 0.45, y: leafWidth))
+                        cg.addPath(leaf)
+                        cg.setFillColor(red: shade.0 + jitter, green: shade.1 + jitter, blue: shade.2 + jitter * 0.5, alpha: 1)
+                        cg.fillPath()
+                        cg.setStrokeColor(red: shade.0 * 0.6, green: shade.1 * 0.65, blue: shade.2 * 0.6, alpha: 1)
+                        cg.setLineWidth(1)
+                        cg.move(to: .zero)
+                        cg.addLine(to: CGPoint(x: leafLength * 0.85, y: 0))
+                        cg.strokePath()
+                        cg.restoreGState()
+                        side = -side
+                        t += random(0.07...0.11)
+                    }
+                }
+                if c >= 2 {
+                    let blossoms = c == 2 ? 30 : 9
+                    for _ in 0..<blossoms {
+                        let center = CGPoint(x: ox + cell * random(0.15...0.85), y: oy + cell * random(0.12...0.7))
+                        let petals = c == 2 ? 4 : 5
+                        let petalSize = c == 2 ? cell * 0.028 : cell * 0.05
+                        let color: (CGFloat, CGFloat, CGFloat) = c == 2 ? (0.86, random(0.12...0.22), 0.58) : (0.9, 0.1, 0.12)
+                        let spin = random(0...(2 * .pi))
+                        for k in 0..<petals {
+                            let a = spin + CGFloat(k) * 2 * .pi / CGFloat(petals)
+                            let petal = CGRect(x: center.x + cos(a) * petalSize * 0.7 - petalSize / 2,
+                                               y: center.y + sin(a) * petalSize * 0.7 - petalSize / 2,
+                                               width: petalSize, height: petalSize)
+                            cg.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+                            cg.fillEllipse(in: petal)
+                        }
+                        cg.setFillColor(red: 1, green: 0.85, blue: 0.4, alpha: 1)
+                        cg.fillEllipse(in: CGRect(x: center.x - 1.5, y: center.y - 1.5, width: 3, height: 3))
+                    }
+                }
+                cg.restoreGState()
+            }
+        }
+    }
+
     /// Skyline height (degrees above the horizon) per equirect column: blocks of
     /// low-rise with a few towers, deterministic so it doesn't jump between refreshes.
     private static func skylineProfile(columns: Int) -> [Float] {

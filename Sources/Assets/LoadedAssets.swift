@@ -30,11 +30,14 @@ final class CharacterAsset {
     let walkClipSpeed: Float
     let jogClipSpeed: Float
     let sprintClipSpeed: Float
+    /// Procedural skeleton animation, when the model has no locomotion clips.
+    let rig: CharacterRig?
 
     init(node: SCNNode, clips: [LocomotionClip: [SCNAnimationPlayer]], walkClipSpeed: Float, jogClipSpeed: Float,
-         sprintClipSpeed: Float) {
+         sprintClipSpeed: Float, rig: CharacterRig? = nil) {
         self.node = node
         self.clips = clips
+        self.rig = rig
         self.walkClipSpeed = walkClipSpeed
         self.jogClipSpeed = jogClipSpeed
         self.sprintClipSpeed = sprintClipSpeed
@@ -124,6 +127,9 @@ final class LoadedVehicle {
 /// thread once and never touched by the loader again.
 final class GameAssets: @unchecked Sendable {
     var character: CharacterAsset?
+    /// Held props, prepared by `HeldProps` (grip at the origin, pointing +Z).
+    var pistol: SCNNode?
+    var knife: SCNNode?
     var vehicles: [LoadedVehicle] = []
     var city: CityAsset?
     /// LOD meshes for cars and hero palms (city chunks carry their own in `city.chunkLODs`).
@@ -188,4 +194,23 @@ struct SeededGenerator: RandomNumberGenerator {
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
     }
+}
+
+
+/// Extra city models, normalised for placement (see `CityPropsSpec`).
+/// Vegetation and rocks are unit-sized (height 1, or footprint 1 for rocks) and
+/// scaled where they're placed; the house, tower and manholes are in metres.
+struct CityProps {
+    var tufts: [SCNNode] = []
+    var ferns: [SCNNode] = []
+    var bushes: [SCNNode] = []
+    var trees: [SCNNode] = []
+    var palms: [SCNNode] = []
+    var rocks: SCNNode?
+    var manholeCovers: [SCNNode] = []
+    var drainGrate: SCNNode?
+    var house: SCNNode?
+    var tower: SCNNode?
+
+    var hasFoliage: Bool { !tufts.isEmpty || !ferns.isEmpty || !bushes.isEmpty }
 }
