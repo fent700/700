@@ -144,11 +144,19 @@ final class ScreenshotTour {
         }, gas: true))
         list.append(Step(name: "chase-roadblock", settle: 4, setup: { _ in }, gas: true))
         // Out of the car and looking up: the air unit and its searchlight after dark.
-        list.append(Step(name: "helicopter-searchlight", settle: 5) { c in
+        list.append(Step(name: "helicopter-searchlight", settle: 1.6) { c in
             c.world.environment.timeOfDay.setHour(20.7)
             let p = c.player.focusPosition
-            c.player.debugTeleport(to: SIMD3<Float>(p.x, 0.2, p.z), heading: Float.pi, cameraPitch: 0.26)
+            c.player.debugTeleport(to: SIMD3<Float>(p.x, 0.2, p.z), heading: Float.pi, cameraPitch: 0.28)
             c.world.wanted.debugSet(stars: 4, at: p)
+            // Face the helicopter (a little ahead of it on its orbit).
+            if let heli = c.world.police?.helicopter, heli.isActive {
+                var d = heli.position + heli.forward * 12 - p
+                d.y = 0
+                if simd_length(d) > 1 {
+                    c.player.cameraRig.setOrbit(yaw: atan2(-d.x, -d.z), pitch: 0.28)
+                }
+            }
         })
         list.append(Step(name: "haze-golden-avenue", settle: 3.5) { c in
             c.world.wanted.debugSet(stars: 0)

@@ -24,7 +24,7 @@ final class PoliceHelicopter {
     private var sees = false
     private var lightPoint = SIMD3<Float>(repeating: 0)
     private var leaving = false
-    private let altitude: Float = 38
+    private let altitude: Float = 32
     /// Where the camera is (set each frame): the beam hides when the camera is
     /// in or right next to it, since an additive cone filling the screen washes
     /// the picture out (worst at night, when exposure is high).
@@ -191,7 +191,7 @@ final class PoliceHelicopter {
             }
         } else {
             orbit += dt * 0.22
-            let r: Float = tracking ? 26 : max(searchRadius, 30)
+            let r: Float = tracking ? 38 : max(searchRadius, 36)
             goal = target + SIMD3<Float>(cos(orbit) * r, altitude, sin(orbit) * r)
         }
         // Simple flight model: accelerate toward the goal, top speed 26 m/s, bank into turns.

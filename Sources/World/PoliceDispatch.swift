@@ -58,6 +58,9 @@ final class PoliceDispatch {
     private var heliFireCooldown: Float = 2
     private var arrestTime: Float = 0
     private var lastStatus = WantedSystem.Status.clear
+    /// New cruisers are built at most one per 0.75 s (building one, its first
+    /// draw and its physics setup cost a frame or two; six at once stalled the chase).
+    private var buildCooldown: Float = 0
 
     /// Set by GameWorld each frame (the searchlight hides when the camera is in its beam).
     var cameraPosition = SIMD3<Float>(repeating: 0) {
@@ -106,6 +109,16 @@ final class PoliceDispatch {
         let active = wanted.status != .clear && wanted.status != .cooling
         let wantedUnits = active ? [0, 1, 2, 3, 3, 4, 4][min(stars, 6)] : 0
         let chest = player.position + SIMD3<Float>(0, player.onFoot ? 0.5 : 0.9, 0)
+        buildCooldown -= dt
+        // From three stars, get the two roadblock cars ready ahead of time (one at a time).
+        if active, stars >= 3, blockCars.count < 2, buildCooldown <= 0, deployedCount >= wantedUnits {
+            buildCooldown = 0.75
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            car.isPolice = true
+            car.isLocked = true
+            world.stash(car)
+            blockCars.append(car)
+        }
         // Lost you: everyone heads for the last known position first, then sweeps the zone.
         if wanted.status != lastStatus {
             if wanted.status == .searching {
@@ -300,7 +313,7 @@ final class PoliceDispatch {
             if passed || block.age > 50 || wanted.stars < 3 || wanted.status == .clear { clearRoadblock() }
             return
         }
-        guard wanted.stars >= 3, wanted.status == .seen, roadblockCooldown <= 0,
+        guard wanted.stars >= 3, wanted.status == .seen, roadblockCooldown <= 0, blockCars.count == 2,
               let vehicle = player.vehicle, abs(vehicle.speedKmh) > 25, let roads = world.roads else { return }
         // The next junction straight ahead, 70–160 m away, on the road the player is driving.
         let forward = player.forward
@@ -333,13 +346,6 @@ final class PoliceDispatch {
     }
 
     private func placeRoadblock(at center: SIMD3<Float>, axis: SIMD3<Float>, spikes: Bool) {
-        while blockCars.count < 2 {
-            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
-            car.isPolice = true
-            car.isLocked = true
-            world.stash(car)
-            blockCars.append(car)
-        }
         let across = SIMD3<Float>(axis.z, 0, -axis.x)
         let yaw = atan2(across.x, across.z) + 0.25          // angled across the road
         for (k, car) in blockCars.enumerated() {
@@ -435,7 +441,8 @@ final class PoliceDispatch {
 
     private func idleUnit() -> Unit? {
         if let idle = units.first(where: { !$0.deployed }) { return idle }
-        guard units.count < 4 else { return nil }
+        guard units.count < 4, buildCooldown <= 0 else { return nil }
+        buildCooldown = 0.75
         let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
         car.isLocked = true
         car.isPolice = true
