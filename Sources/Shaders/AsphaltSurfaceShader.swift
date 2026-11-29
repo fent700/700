@@ -183,9 +183,9 @@ enum AsphaltSurfaceShader {
     // City neon bouncing off the wet street at night: magenta / cyan banding near the horizon.
     float3 gdaNeonColor = mix(float3(1.0, 0.18, 0.62), float3(0.15, 0.85, 1.0), 0.5 + 0.5 * sin(gdaAzimuth * 6.0));
     gdaSky += gdaNeonColor * gdaNeon * exp(-gdaElevation * gdaElevation / 0.006) * 1.4;
-    float gdaF = 0.02 + 0.98 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
+    float gdaSchlick = 0.02 + 0.98 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
     float gdaMirror = saturate(gdaPuddle + gdaDamp * 0.28) * gdaRange;
-    _surface.emission.rgb += gdaSky * (gdaF * gdaMirror);
+    _surface.emission.rgb += gdaSky * (gdaSchlick * gdaMirror);
 
     // Street-lamp streaks: long and thin, stretched toward the viewer.
     float4 gdaLamps[6] = { gdaLamp0, gdaLamp1, gdaLamp2, gdaLamp3, gdaLamp4, gdaLamp5 };

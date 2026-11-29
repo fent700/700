@@ -104,6 +104,10 @@ jobs:
             Sources/Rendering/TimeOfDay.swift \
             tools/shader-smoke/main.swift
           "$OUT/shader-smoke" "$OUT" "$OUT/shaders.metallib" 2>&1 | tee "$OUT/smoke.log"
+          # SceneKit reports shader-modifier compile errors to the unified log, not stderr.
+          log show --last 5m --style compact --predicate 'process == "shader-smoke"' 2>/dev/null \
+            | grep -i -E "program_source:|scenekit.*(error|fail)|fail(ed)? to compile|compil(e|ation) (error|fail)" \
+            | head -80 | sed 's/^/ERROR (unified log): /' | tee -a "$OUT/smoke.log" || true
           if grep -Eiq "failed compiling|compilation failed|MTLLibraryErrorDomain|SceneKit.*error|^ERROR" "$OUT/smoke.log"; then
             echo "::error::Shader smoke render reported errors (see log above)."
             exit 1
