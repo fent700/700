@@ -480,6 +480,27 @@ enum ProceduralTextures {
         return Float(v & 0xFFFF) / 65535
     }
 
+    /// Soft white radial falloff (muzzle-flash halo), alpha in the colour for additive use.
+    static func radialGlow(size: Int) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            let colors = [UIColor(red: 1, green: 0.85, blue: 0.55, alpha: 1).cgColor,
+                          UIColor(red: 0.6, green: 0.35, blue: 0.1, alpha: 1).cgColor,
+                          UIColor.black.cgColor] as CFArray
+            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                            locations: [0, 0.25, 1]) else { return }
+            let center = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
+            cg.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center,
+                                  endRadius: CGFloat(size) / 2, options: [])
+        }
+    }
+
     static func color(_ rgb: SIMD3<Float>) -> UIColor {
         UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
     }

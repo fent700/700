@@ -127,7 +127,9 @@ final class ScreenshotTour {
 
         list.append(Step(name: "approach-police-car", settle: 2) { c in
             c.world.environment.timeOfDay.setHour(17.8)
-            c.player.debugTeleport(to: SIMD3<Float>(14.2, 0.15, -1), heading: Float.pi / 2, cameraPitch: -0.2)
+            c.world.wanted.debugSet(stars: 0)
+            // South-west of the driver's door, so the camera sees past the palm.
+            c.player.debugTeleport(to: SIMD3<Float>(13.4, 0.15, 1.2), heading: 2.6, cameraPitch: -0.22)
         })
         list.append(Step(name: "slim-jim", settle: 2.4) { c in c.input.pressInteract() })
         list.append(Step(name: "enter-car", settle: 4) { _ in })

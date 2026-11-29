@@ -115,14 +115,14 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     float noise = gda_ssr_noise(world.xz * 0.11) * 0.65 + gda_ssr_noise(world.xz * 0.11 * 2.7 + float2(13.7, 7.3)) * 0.35;
     float puddle = smoothstep(0.55, 0.64, noise) * saturate(0.55 * 1.6);
     float damp = saturate(0.55 * (0.25 + 1.1 * noise));
-    float reflectivity = saturate(puddle + damp * 0.32) * range;
+    float reflectivity = saturate(puddle + damp * 0.6) * range;
     if (reflectivity < 0.02) { return half4(0.0); }
 
     float3 V = normalize(view);
     float3 R = reflect(V, upView);
     float cosTheta = saturate(dot(-V, upView));
     float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
-    float weight = reflectivity * clamp(fresnel * 1.5 + 0.18, 0.0, 0.92);
+    float weight = reflectivity * clamp(fresnel * 1.6 + 0.35, 0.0, 0.95);
 
     // March: geometric steps (fine near the surface, long further out), jittered
     // per pixel so the step pattern dithers away instead of banding.

@@ -172,6 +172,8 @@ final class GameViewController: UIViewController {
         if let renderer = sceneRenderer as? SCNTechniqueSupport, renderer.technique == nil {
             renderer.technique = AtmosphereTechnique.shared
         }
+        // Compile cars, cruisers and attack effects in the background now, not on first sight.
+        sceneRenderer.prepare(world.prewarmObjects(), completionHandler: nil)
     }
 
     // MARK: - Backends

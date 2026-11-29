@@ -40,7 +40,7 @@ final class VehicleController: Drivable {
     private var alarmLights: SCNNode?
     private var sirenOn = false
     private var sirenClock: Float = 0
-    private var sirenBar: (node: SCNNode, red: SCNNode, blue: SCNNode, light: SCNLight)?
+    private var sirenBar: (node: SCNNode, red: SCNNode, blue: SCNNode)?
     private(set) var speedKmh: Float = 0
     /// Chassis-origin height that puts the wheels just above flat ground.
     let spawnHeight: Float
@@ -194,14 +194,7 @@ final class VehicleController: Drivable {
                 lamp.castsShadow = false
                 lamps.addChildNode(lamp)
             }
-            let glow = SCNLight()
-            glow.type = .omni
-            glow.color = UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1)
-            glow.intensity = 900
-            glow.attenuationStartDistance = 0.5
-            glow.attenuationEndDistance = 7
-            glow.castsShadow = false
-            lamps.light = glow
+            amber.emission.intensity = 3          // emissive only: bloom does the glow
             lamps.isHidden = true
             node.addChildNode(lamps)
             alarmLights = lamps
@@ -218,6 +211,7 @@ final class VehicleController: Drivable {
                 material.lightingModel = .constant
                 material.diffuse.contents = color
                 material.emission.contents = color
+                material.emission.intensity = 4
                 let lens = SCNNode(geometry: SCNBox(width: 0.42, height: 0.09, length: 0.16, chamferRadius: 0.03))
                 lens.geometry?.firstMaterial = material
                 lens.simdPosition = SIMD3<Float>(x, 0, 0)
@@ -225,19 +219,15 @@ final class VehicleController: Drivable {
                 bar.addChildNode(lens)
                 return lens
             }
+            // Emissive only (no SCNLight: switching lights on and off makes SceneKit
+            // recompile every lit material nearby). Bloom and the puddle
+            // reflections carry the colour.
             let red = lamp(UIColor(red: 1, green: 0.05, blue: 0.08, alpha: 1), x: 0.24)
             let blue = lamp(UIColor(red: 0.1, green: 0.25, blue: 1, alpha: 1), x: -0.24)
-            let light = SCNLight()
-            light.type = .omni
-            light.intensity = 1600
-            light.attenuationStartDistance = 1
-            light.attenuationEndDistance = 14
-            light.castsShadow = false
-            bar.light = light
             let size = spec.bodySize
             bar.simdPosition = SIMD3<Float>(0, size.y + 0.95, -0.1)
             node.addChildNode(bar)
-            sirenBar = (bar, red, blue, light)
+            sirenBar = (bar, red, blue)
         }
         sirenBar?.node.isHidden = !on
     }
@@ -262,8 +252,6 @@ final class VehicleController: Drivable {
             let blueOn = cycle >= 0.3 && cycle.truncatingRemainder(dividingBy: 0.15) < 0.09
             if bar.red.isHidden == redOn { bar.red.isHidden = !redOn }
             if bar.blue.isHidden == blueOn { bar.blue.isHidden = !blueOn }
-            bar.light.color = redOn ? UIColor(red: 1, green: 0.1, blue: 0.1, alpha: 1)
-                : (blueOn ? UIColor(red: 0.15, green: 0.3, blue: 1, alpha: 1) : UIColor.black)
         }
     }
 

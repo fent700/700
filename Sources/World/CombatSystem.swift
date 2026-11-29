@@ -32,26 +32,31 @@ final class CombatSystem {
         self.cityLife = cityLife
         self.wanted = wanted
 
-        // Muzzle flash: a hot little star and a short-range light.
+        // Muzzle flash: a hot little star (emissive only: toggling a real light
+        // would make SceneKit recompile every lit material in view).
         let flashMaterial = SCNMaterial()
         flashMaterial.lightingModel = .constant
         flashMaterial.diffuse.contents = UIColor(red: 1, green: 0.85, blue: 0.5, alpha: 1)
         flashMaterial.emission.contents = UIColor(red: 1, green: 0.8, blue: 0.4, alpha: 1)
         flashMaterial.blendMode = .add
         flashMaterial.writesToDepthBuffer = false
-        let star = SCNNode(geometry: SCNSphere(radius: 0.06))
+        flashMaterial.emission.intensity = 4
+        let star = SCNNode(geometry: SCNSphere(radius: 0.07))
         star.geometry?.firstMaterial = flashMaterial
         star.castsShadow = false
-        let light = SCNLight()
-        light.type = .omni
-        light.color = UIColor(red: 1, green: 0.78, blue: 0.45, alpha: 1)
-        light.intensity = 2600
-        light.attenuationStartDistance = 0.3
-        light.attenuationEndDistance = 7
-        light.castsShadow = false
+        let halo = SCNNode(geometry: SCNPlane(width: 0.5, height: 0.5))
+        let haloMaterial = SCNMaterial()
+        haloMaterial.lightingModel = .constant
+        haloMaterial.diffuse.contents = ProceduralTextures.radialGlow(size: 64)
+        haloMaterial.blendMode = .add
+        haloMaterial.writesToDepthBuffer = false
+        haloMaterial.isDoubleSided = true
+        halo.geometry?.firstMaterial = haloMaterial
+        halo.castsShadow = false
+        halo.constraints = [SCNBillboardConstraint()]
         flash = SCNNode()
-        flash.light = light
         flash.addChildNode(star)
+        flash.addChildNode(halo)
         flash.isHidden = true
         scene.rootNode.addChildNode(flash)
 
@@ -90,7 +95,8 @@ final class CombatSystem {
         dust.acceleration = SCNVector3(0, -6, 0)
         dust.blendMode = .alpha
         dust.isAffectedByGravity = false
-        dust.isLightingEnabled = true
+        dust.isLightingEnabled = false
+        dust.particleColor = UIColor(white: 0.55, alpha: 0.85)
         let fade = CAKeyframeAnimation()
         fade.values = [1, 0.8, 0]
         fade.keyTimes = [0, 0.4, 1]
@@ -104,6 +110,9 @@ final class CombatSystem {
             puffs.append((node, system))
         }
     }
+
+    /// Effect nodes (for shader pre-warming).
+    var effectNodes: [SCNNode] { [flash] + tracers.map(\.node) + puffs.map(\.node) }
 
     // MARK: - Pistol
 

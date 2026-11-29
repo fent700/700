@@ -141,6 +141,17 @@ final class PoliceDispatch {
         }
     }
 
+    /// Builds both cruisers (stashed, light bars made) so their first appearance
+    /// doesn't stall a frame; returns their nodes for `SCNSceneRenderer.prepare`.
+    func prepareUnits() -> [SCNNode] {
+        while units.count < 2 { units.append(makeUnit()) }
+        for unit in units {
+            unit.car.setSiren(true)
+            unit.car.setSiren(false)
+        }
+        return units.map { $0.car.node }
+    }
+
     /// Everyone home (after an arrest).
     func standDownAll() {
         for unit in units where unit.deployed { stand(unit) }
@@ -151,13 +162,17 @@ final class PoliceDispatch {
     private func idleUnit() -> Unit? {
         if let idle = units.first(where: { !$0.deployed }) { return idle }
         guard units.count < 2 else { return nil }
+        let unit = makeUnit()
+        units.append(unit)
+        return unit
+    }
+
+    private func makeUnit() -> Unit {
         let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
         car.isLocked = true
         car.isPolice = true
-        let unit = Unit(car: car)
         world.stash(car)
-        units.append(unit)
-        return unit
+        return Unit(car: car)
     }
 
     /// Puts the cruiser on a junction 55 – 95 m away, behind the camera if possible,
