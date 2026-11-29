@@ -174,6 +174,12 @@ fragment half4 gda_ssr_debug(GdaQuadOut in [[stage_in]],
     float3 view = gda_ssr_view(in.uv, depth, scn_frame.projectionTransform);
     float3 world = (scn_frame.inverseViewTransform * float4(view, 1.0)).xyz;
     float ground = (world.y <= 0.06 && world.y > -0.2) ? 1.0 : 0.0;
+    if (in.uv.y < 0.25) {
+        // Top quarter: what scn_frame holds here (all black = not bound in quad passes).
+        float4x4 P = scn_frame.projectionTransform;
+        return half4(half(saturate(abs(P[0][0]) / 4.0)), half(saturate(abs(P[3][2]))),
+                     half(saturate(abs(scn_frame.inverseViewTransform[3][1]) / 4.0)), 1.0h);
+    }
     return half4(half(depth), half(saturate(world.y * 0.5)), half(ground), 1.0h);
 }
 
