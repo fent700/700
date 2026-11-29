@@ -94,6 +94,8 @@ final class AssetLoader: @unchecked Sendable {
                 for wheel in vehicle.model.wheels {
                     lod.register(model: wheel.mesh, midCellFraction: 0.02, farCellFraction: 0.08, hideWhenFar: false)
                 }
+                // Head / tail lamp lenses (after LOD registration: they're never simplified).
+                VehicleLamps.install(on: vehicle.model.body, extents: vehicle.model.bodyExtents)
                 assets.vehicles.append(vehicle)
             }
         }
@@ -612,7 +614,13 @@ final class AssetLoader: @unchecked Sendable {
 
         func image(_ explicit: String?, _ role: TextureRole, fallback: TextureRole? = nil) -> Any? {
             guard let file = explicit ?? roles[role] ?? fallback.flatMap({ roles[$0] }) else { return nil }
-            // Prefer the GPU-compressed ETC2 .ktx (no CPU copy, 1/8 the memory).
+            // Colour and normal maps at full quality where memory allows (ETC2's
+            // blocks show on close-up walls and roads, and wreck normal maps).
+            if RenderSettings.current.fullQualitySurfaceMaps, role == .albedo || role == .normalGL || role == .normalDX,
+               let full = CompressedTextures.loadFullQuality(folder: folderURL, sourceFile: file, srgb: role == .albedo) {
+                return full
+            }
+            // Otherwise the GPU-compressed ETC2 .ktx (no CPU copy, 1/8 the memory).
             if let compressed = CompressedTextures.load(folder: folderURL, sourceFile: file, srgb: role == .albedo) {
                 return compressed
             }

@@ -42,6 +42,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
     private var lastPublishTime: TimeInterval = 0
     private let hudPublishInterval: TimeInterval = 0.15
 
+    private var appliedInitialBudget = false
+
     /// Incremented after every physics step (render-backend health check).
     private(set) var physicsTicks = 0
 
@@ -54,10 +56,15 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         lastDeltaTime = deltaTime
         frameRate.tick(time: time)
 
-        if let governor, let world,
-           let budget = governor.evaluate(time: time, deltaTime: Float(deltaTime), fps: frameRate.fps) {
-            world.apply(budget)
-            onRenderScaleChange?(budget.renderScale)
+        if let governor, let world {
+            if !appliedInitialBudget {
+                appliedInitialBudget = true
+                world.apply(governor.initialBudget)
+            }
+            if let budget = governor.evaluate(time: time, deltaTime: Float(deltaTime), fps: frameRate.fps) {
+                world.apply(budget)
+                onRenderScaleChange?(budget.renderScale)
+            }
         }
 
         if let tour, let player, let world, let input {
@@ -161,6 +168,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
     private func performanceText() -> String {
         guard let governor else { return "" }
         var text = "THERM \(governor.thermalLabel) · \(governor.tierLabel)"
+        if governor.gpuMilliseconds > 0 { text += String(format: " · GPU %.1f ms", governor.gpuMilliseconds) }
+        if let headroom = governor.headroomMB { text += " · \(headroom) MB free" }
         if let life = world?.cityLife {
             text += " · \(life.activeTraffic) cars \(life.activePedestrians) peds"
         }

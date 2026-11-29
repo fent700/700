@@ -1,33 +1,78 @@
 import Foundation
+import os
 import QuartzCore
 import UIKit
 
-/// Keeps the base iPhone 17 (8 GB, passively cooled) at a steady 30 FPS by
+/// GPU time per frame, measured on the MetalFX path from each frame's command
+/// buffer (`gpuEndTime − gpuStartTime`: scene, upscale and grade). Written from
+/// Metal's completion threads, read once a second by the governor.
+final class GPUTiming: @unchecked Sendable {
+    static let shared = GPUTiming()
+
+    private let lock = NSLock()
+    private var sum: Double = 0
+    private var peak: Double = 0
+    private var count = 0
+    private var lastAverage: Double = 0
+
+    func add(milliseconds: Double) {
+        guard milliseconds > 0, milliseconds < 500 else { return }
+        lock.withLock {
+            sum += milliseconds
+            peak = max(peak, milliseconds)
+            count += 1
+        }
+    }
+
+    /// Average and worst GPU ms since the last call, or nil with no samples (the
+    /// SCNView paths and the simulator don't measure).
+    func drain() -> (average: Double, peak: Double)? {
+        lock.withLock {
+            guard count > 0 else { return nil }
+            let result = (sum / Double(count), peak)
+            lastAverage = result.0
+            sum = 0
+            peak = 0
+            count = 0
+            return result
+        }
+    }
+
+    /// Last drained average (ms) for the debug readout; 0 when not measured.
+    var displayMilliseconds: Double { lock.withLock { lastAverage } }
+}
+
+/// Keeps the iPhone 17 at a steady 30 FPS at the best quality it can hold,
 /// trading detail for headroom before the OS throttles us.
 ///
 /// Inputs, sampled about once a second on the render thread:
 /// - `ProcessInfo.thermalState` (plus its change notification for an immediate re-check)
 /// - Low Power Mode
-/// - memory footprint against the 2.5 GB budget (soft limit 2.2 GB, hard 2.45 GB)
-///   and system memory warnings
-/// - measured frame rate (sustained drops below 28 FPS)
+/// - memory: what the OS will still let us allocate (`os_proc_available_memory`)
+///   and system memory warnings. The game may use well over 1 GB when that buys
+///   quality; it only sheds detail when the headroom gets genuinely short.
+/// - GPU time per frame (MetalFX path) and the measured frame rate
 ///
-/// Output: one of three tiers. Stepping down is immediate; stepping back up
-/// needs 20 s of good conditions so the game doesn't oscillate at a boundary.
+/// Output: one of four tiers. The game starts at `full`; it climbs to `high`
+/// after 20 s of GPU headroom, and steps down at once under pressure. A tier
+/// lost to frame drops is retried later each time (30 s, 60 s, 120 s, 240 s) so
+/// a borderline scene doesn't flip back and forth (each switch costs a frame).
 ///
-/// | tier    | trigger                         | shadows       | clouds    | reflections | traffic | peds | render | LOD   |
-/// |---------|---------------------------------|---------------|-----------|-------------|---------|------|--------|-------|
-/// | full    | nominal / fair                  | 80 m, 8 smp   | 5 octaves | 512 × 256   | 10      | 18   | 80 %   | ×1.0  |
-/// | reduced | serious, Low Power, soft memory | 45 m, 8 smp   | 3 octaves | 256 × 128   | 8       | 10   | 72 %   | ×0.8  |
-/// | minimal | critical, hard memory           | 25 m, 4 smp   | 2 octaves | 128 × 64    | 8       | 6    | 67 %   | ×0.65 |
+/// | tier    | trigger                              | shadows             | traffic | peds | render | LOD   | AO | reflections |
+/// |---------|--------------------------------------|---------------------|---------|------|--------|-------|----|-------------|
+/// | high    | GPU < 22 ms, ≥ 1.2 GB headroom       | 110 m, 4096², 8 smp | 14      | 26   | 92 %   | ×1.3  | on | on          |
+/// | full    | default                              | 80 m, 2048², 8 smp  | 12      | 20   | 80 %   | ×1.0  | on | on          |
+/// | reduced | serious, Low Power, < 700 MB left    | 45 m, 2048², 8 smp  | 8       | 12   | 72 %   | ×0.8  | –  | on          |
+/// | minimal | critical, < 350 MB left              | 25 m, 1024², 4 smp  | 8       | 6    | 67 %   | ×0.65 | –  | –           |
 final class PerformanceGovernor: @unchecked Sendable {
     enum Tier: Int, Comparable {
-        case full, reduced, minimal
+        case high, full, reduced, minimal
 
         static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
 
         var label: String {
             switch self {
+            case .high: return "high"
             case .full: return "full"
             case .reduced: return "reduced"
             case .minimal: return "minimal"
@@ -39,6 +84,8 @@ final class PerformanceGovernor: @unchecked Sendable {
         var tier: Tier
         var shadowDistance: Float
         var shadowSamples: Int
+        /// Side of the sun's shadow map (each cascade).
+        var shadowMapSize: Int = 2048
         var traffic: Int
         var pedestrians: Int
         var renderScale: Float
@@ -55,9 +102,18 @@ final class PerformanceGovernor: @unchecked Sendable {
         var reflections: Bool = true
     }
 
-    /// The game's footprint budget is 1.2 GB: start shedding detail well before it.
-    static let softMemoryLimitMB = 1000
-    static let hardMemoryLimitMB = 1150
+    /// Memory the OS must still be willing to give us (MB): below these, shed detail.
+    static let reducedHeadroomMB = 700
+    static let minimalHeadroomMB = 350
+    /// Headroom needed to climb to `high` (its bigger shadow maps, crowds and render targets).
+    static let highHeadroomMB = 1200
+    /// Where `os_proc_available_memory` isn't available (simulator): footprint caps.
+    static let fallbackSoftLimitMB = 2600
+    static let fallbackHardLimitMB = 3200
+    /// GPU ms per frame (30 FPS = 33.3 ms): below `climb` there's room for `high`;
+    /// above `shed` for 3 s, step down before the frame rate suffers.
+    static let climbGPUMilliseconds = 22.0
+    static let shedGPUMilliseconds = 30.5
 
     private let settings: RenderSettings
     private let lock = NSLock()
@@ -67,14 +123,21 @@ final class PerformanceGovernor: @unchecked Sendable {
 
     // Render-thread state.
     private var tier: Tier = .full
-    private var frameTier: Tier = .full
+    /// Cap from frame drops / GPU load (moves one tier at a time).
+    private var loadTier: Tier = .full
     private var lastSample: TimeInterval = -1
     private var lowFrameTime: Float = 0
-    private var goodFrameTime: Float = 0
+    private var heavyGPUTime: Float = 0
+    private var goodTime: Float = 0
+    /// How long the load must stay good before climbing again; doubles after each drop.
+    private var climbWait: Float = 20
     private var calmTime: Float = 0
     private var elapsed: Float = 0
     private(set) var thermalState: ProcessInfo.ThermalState = .nominal
     private(set) var footprintMB = 0
+    /// What the OS will still allocate to us (MB), or nil where unknown.
+    private(set) var headroomMB: Int?
+    private(set) var gpuMilliseconds: Double = 0
 
     init(settings: RenderSettings) {
         self.settings = settings
@@ -104,23 +167,35 @@ final class PerformanceGovernor: @unchecked Sendable {
     }
 
     var tierLabel: String { tier.label }
+    var currentTier: Tier { tier }
+
+    /// The budget the game starts with (before the first evaluation).
+    var initialBudget: Budget { budget(for: .full) }
 
     func budget(for tier: Tier) -> Budget {
         switch tier {
+        case .high:
+            return Budget(tier: .high, shadowDistance: max(settings.maxShadowDistance, 110),
+                          shadowSamples: settings.shadowSamples, shadowMapSize: 4096,
+                          traffic: 14, pedestrians: 26, renderScale: min(settings.renderScale + 0.12, 1),
+                          lodScale: 1.3, cloudOctaves: 5, reflectionResolution: settings.iblResolution,
+                          ambientOcclusion: 1, lightShafts: 1)
         case .full:
             return Budget(tier: .full, shadowDistance: settings.maxShadowDistance, shadowSamples: settings.shadowSamples,
-                          traffic: 10, pedestrians: 18, renderScale: settings.renderScale, lodScale: 1,
-                          cloudOctaves: 5, reflectionResolution: settings.iblResolution,
-                          ambientOcclusion: 0.9, lightShafts: 1)
+                          shadowMapSize: settings.shadowMapSize, traffic: 12, pedestrians: 20,
+                          renderScale: settings.renderScale, lodScale: 1, cloudOctaves: 5,
+                          reflectionResolution: settings.iblResolution, ambientOcclusion: 0.9, lightShafts: 1)
         case .reduced:
             return Budget(tier: .reduced, shadowDistance: min(45, settings.maxShadowDistance),
-                          shadowSamples: settings.shadowSamples, traffic: 8, pedestrians: 10,
+                          shadowSamples: settings.shadowSamples, shadowMapSize: settings.shadowMapSize,
+                          traffic: 8, pedestrians: 12,
                           renderScale: max(settings.renderScale * 0.9, 0.6), lodScale: 0.8,
                           cloudOctaves: 3, reflectionResolution: max(settings.iblResolution / 2, 128),
                           ambientOcclusion: 0, lightShafts: 0.7)
         case .minimal:
             return Budget(tier: .minimal, shadowDistance: min(25, settings.maxShadowDistance),
-                          shadowSamples: max(settings.shadowSamples / 2, 1), traffic: 8, pedestrians: 6,
+                          shadowSamples: max(settings.shadowSamples / 2, 1), shadowMapSize: 1024,
+                          traffic: 8, pedestrians: 6,
                           renderScale: max(settings.renderScale * 0.84, 0.6), lodScale: 0.65,
                           cloudOctaves: 2, reflectionResolution: max(settings.iblResolution / 4, 64),
                           ambientOcclusion: 0, lightShafts: 0, reflections: false)
@@ -141,42 +216,61 @@ final class PerformanceGovernor: @unchecked Sendable {
         let info = ProcessInfo.processInfo
         thermalState = info.thermalState
         footprintMB = MemoryUsage.footprintMB()
+        let available = os_proc_available_memory()
+        headroomMB = available > 0 ? Int(available / 1_048_576) : nil
+        let gpu = GPUTiming.shared.drain()
+        gpuMilliseconds = gpu?.average ?? 0
         let lastWarning = lock.withLock { memoryWarningAt }
         let warnedRecently = CACurrentMediaTime() - lastWarning < 60
 
+        // Hard limits: heat, power, memory.
         var pressure: Tier
         switch thermalState {
         case .critical: pressure = .minimal
         case .serious: pressure = .reduced
-        default: pressure = .full
+        case .fair: pressure = .full
+        default: pressure = .high
         }
         if info.isLowPowerModeEnabled { pressure = max(pressure, .reduced) }
-        if footprintMB > PerformanceGovernor.hardMemoryLimitMB {
+        if let headroom = headroomMB {
+            if headroom < PerformanceGovernor.minimalHeadroomMB {
+                pressure = .minimal
+            } else if headroom < PerformanceGovernor.reducedHeadroomMB {
+                pressure = max(pressure, .reduced)
+            } else if headroom < PerformanceGovernor.highHeadroomMB {
+                pressure = max(pressure, .full)
+            }
+        } else if footprintMB > PerformanceGovernor.fallbackHardLimitMB {
             pressure = .minimal
-        } else if footprintMB > PerformanceGovernor.softMemoryLimitMB || warnedRecently {
+        } else if footprintMB > PerformanceGovernor.fallbackSoftLimitMB {
             pressure = max(pressure, .reduced)
         }
+        if warnedRecently { pressure = max(pressure, .reduced) }
 
-        // Sustained frame drops push one tier further (after a 10 s warm-up).
+        // Load: frame drops or a GPU running out of time push one tier down; GPU
+        // headroom lets it climb back. Without GPU timing, never above `full`.
         if elapsed > 10 {
-            if fps > 0 && fps < GameConfig.targetFramesPerSecond - 2 {
-                lowFrameTime += step
-                goodFrameTime = 0
-                if lowFrameTime >= 4 {
-                    frameTier = min(Tier(rawValue: frameTier.rawValue + 1) ?? .minimal, .minimal)
-                    lowFrameTime = 0
-                }
-            } else {
+            let dropping = fps > 0 && fps < GameConfig.targetFramesPerSecond - 2
+            let heavy = (gpu?.average ?? 0) > PerformanceGovernor.shedGPUMilliseconds
+            lowFrameTime = dropping ? lowFrameTime + step : 0
+            heavyGPUTime = heavy ? heavyGPUTime + step : 0
+            if lowFrameTime >= 4 || heavyGPUTime >= 3 {
+                loadTier = min(Tier(rawValue: loadTier.rawValue + 1) ?? .minimal, .minimal)
                 lowFrameTime = 0
-                goodFrameTime += step
-                if goodFrameTime >= 30, frameTier > .full {
-                    frameTier = Tier(rawValue: frameTier.rawValue - 1) ?? .full
-                    goodFrameTime = 0
+                heavyGPUTime = 0
+                goodTime = 0
+                climbWait = min(climbWait * 2, 240)
+            } else {
+                let roomy = gpu.map { $0.average < PerformanceGovernor.climbGPUMilliseconds } ?? (loadTier > .full)
+                goodTime = !dropping && roomy ? goodTime + step : 0
+                if goodTime >= climbWait, loadTier > .high {
+                    loadTier = Tier(rawValue: loadTier.rawValue - 1) ?? .high
+                    goodTime = 0
                 }
             }
         }
 
-        let desired = max(pressure, frameTier)
+        let desired = max(pressure, loadTier)
         if desired > tier {
             tier = desired
             calmTime = 0
@@ -184,8 +278,8 @@ final class PerformanceGovernor: @unchecked Sendable {
         }
         if desired < tier {
             calmTime += step
-            if calmTime >= 20 {
-                tier = Tier(rawValue: tier.rawValue - 1) ?? .full
+            if calmTime >= 15 {
+                tier = Tier(rawValue: tier.rawValue - 1) ?? .high
                 calmTime = 0
                 return budget(for: tier)
             }

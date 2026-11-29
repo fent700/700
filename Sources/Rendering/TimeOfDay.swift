@@ -153,35 +153,35 @@ final class TimeOfDay: @unchecked Sendable {
 
     private static let night = SkyPalette(
         zenith: c(0.01, 0.015, 0.045), horizon: c(0.06, 0.07, 0.14), ground: c(0.02, 0.02, 0.03),
-        sun: c(1.0, 0.6, 0.4), sunIntensity: 0, ambient: c(0.28, 0.33, 0.58), ambientIntensity: 150,
+        sun: c(1.0, 0.6, 0.4), sunIntensity: 0, ambient: c(0.3, 0.35, 0.47), ambientIntensity: 150,
         iblIntensity: 0.38, cloudLit: c(0.12, 0.13, 0.2), cloudShade: c(0.04, 0.045, 0.07), stars: 0.9, mie: 0.1)
     private static let preDawn = SkyPalette(
         zenith: c(0.08, 0.1, 0.26), horizon: c(0.6, 0.38, 0.42), ground: c(0.1, 0.08, 0.1),
-        sun: c(1.0, 0.55, 0.35), sunIntensity: 0, ambient: c(0.4, 0.38, 0.6), ambientIntensity: 170,
+        sun: c(1.0, 0.55, 0.35), sunIntensity: 0, ambient: c(0.44, 0.43, 0.55), ambientIntensity: 170,
         iblIntensity: 0.5, cloudLit: c(0.75, 0.5, 0.5), cloudShade: c(0.25, 0.2, 0.3), stars: 0.3, mie: 0.6)
     private static let sunrise = SkyPalette(
         zenith: c(0.25, 0.42, 0.75), horizon: c(1.0, 0.7, 0.5), ground: c(0.35, 0.3, 0.3),
-        sun: c(1.0, 0.75, 0.5), sunIntensity: 1000, ambient: c(0.6, 0.6, 0.85), ambientIntensity: 220,
+        sun: c(1.0, 0.75, 0.5), sunIntensity: 1000, ambient: c(0.62, 0.63, 0.78), ambientIntensity: 220,
         iblIntensity: 0.9, cloudLit: c(1.0, 0.82, 0.7), cloudShade: c(0.45, 0.4, 0.5), stars: 0, mie: 0.9)
     private static let day = SkyPalette(
         zenith: c(0.16, 0.4, 0.85), horizon: c(0.62, 0.78, 0.95), ground: c(0.4, 0.4, 0.42),
-        sun: c(1.0, 0.96, 0.9), sunIntensity: 1900, ambient: c(0.6, 0.7, 0.95), ambientIntensity: 300,
+        sun: c(1.0, 0.96, 0.9), sunIntensity: 1900, ambient: c(0.63, 0.7, 0.86), ambientIntensity: 300,
         iblIntensity: 1.2, cloudLit: c(1.0, 1.0, 1.0), cloudShade: c(0.6, 0.65, 0.75), stars: 0, mie: 0.45)
     private static let afternoon = SkyPalette(
         zenith: c(0.2, 0.4, 0.8), horizon: c(0.85, 0.8, 0.8), ground: c(0.45, 0.4, 0.4),
-        sun: c(1.0, 0.9, 0.75), sunIntensity: 1700, ambient: c(0.62, 0.65, 0.9), ambientIntensity: 270,
+        sun: c(1.0, 0.9, 0.75), sunIntensity: 1700, ambient: c(0.66, 0.67, 0.8), ambientIntensity: 270,
         iblIntensity: 1.15, cloudLit: c(1.0, 0.95, 0.88), cloudShade: c(0.58, 0.58, 0.68), stars: 0, mie: 0.6)
     private static let golden = SkyPalette(
         zenith: c(0.16, 0.26, 0.55), horizon: c(1.0, 0.72, 0.5), ground: c(0.62, 0.46, 0.46),
-        sun: c(1.0, 0.8, 0.58), sunIntensity: 1500, ambient: c(0.62, 0.58, 0.86), ambientIntensity: 240,
+        sun: c(1.0, 0.8, 0.58), sunIntensity: 1500, ambient: c(0.68, 0.63, 0.7), ambientIntensity: 240,
         iblIntensity: 1.1, cloudLit: c(1.0, 0.75, 0.6), cloudShade: c(0.5, 0.38, 0.5), stars: 0, mie: 1.0)
     private static let sunset = SkyPalette(
         zenith: c(0.1, 0.14, 0.36), horizon: c(0.98, 0.45, 0.35), ground: c(0.4, 0.25, 0.28),
-        sun: c(1.0, 0.5, 0.3), sunIntensity: 700, ambient: c(0.56, 0.5, 0.78), ambientIntensity: 260,
+        sun: c(1.0, 0.5, 0.3), sunIntensity: 700, ambient: c(0.6, 0.54, 0.6), ambientIntensity: 250,
         iblIntensity: 0.95, cloudLit: c(0.95, 0.45, 0.4), cloudShade: c(0.3, 0.2, 0.35), stars: 0.05, mie: 1.25)
     private static let dusk = SkyPalette(
-        zenith: c(0.04, 0.05, 0.14), horizon: c(0.32, 0.2, 0.36), ground: c(0.08, 0.06, 0.08),
-        sun: c(1.0, 0.45, 0.3), sunIntensity: 0, ambient: c(0.42, 0.42, 0.68), ambientIntensity: 230,
+        zenith: c(0.04, 0.05, 0.13), horizon: c(0.3, 0.22, 0.28), ground: c(0.08, 0.07, 0.07),
+        sun: c(1.0, 0.45, 0.3), sunIntensity: 0, ambient: c(0.42, 0.43, 0.54), ambientIntensity: 215,
         iblIntensity: 0.65, cloudLit: c(0.35, 0.22, 0.32), cloudShade: c(0.1, 0.08, 0.14), stars: 0.45, mie: 0.4)
 
     private static let keyframes: [(Float, SkyPalette)] = [

@@ -41,8 +41,8 @@ final class CityLifeSystem {
         var pedestrians: Int
     }
 
-    static let trafficPoolSize = 12
-    static let pedestrianPoolSize = 20
+    static let trafficPoolSize = 14
+    static let pedestrianPoolSize = 26
 
     // MARK: Tunables
 
@@ -194,7 +194,7 @@ final class CityLifeSystem {
 
     private let roads: RoadNetwork
     private var rng: SeededGenerator
-    private(set) var budget = Budget(traffic: 10, pedestrians: 18)
+    private(set) var budget = Budget(traffic: 12, pedestrians: 20)
 
     private var cars = ContiguousArray<Car>()
     private var carNodes = ContiguousArray<SCNNode>()

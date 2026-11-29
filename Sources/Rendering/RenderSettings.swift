@@ -63,6 +63,8 @@ struct RenderSettings {
     /// How far (m, horizontally) an off-screen caster's shadow is assumed to reach
     /// into view when frustum culling. Bigger keeps more off-screen chunks for shadows.
     var shadowCasterReach: Float
+    /// Albedo and normal maps as RGBA8 with mips instead of ETC2 (≈ +140 MB, sharper).
+    var fullQualitySurfaceMaps: Bool = false
 
     static let iPhone17Base = RenderSettings(
         upscaling: .metalFX,
@@ -87,7 +89,8 @@ struct RenderSettings {
         fogStart: 120,
         fogEnd: 360,
         cullDistance: 360,
-        shadowCasterReach: 60
+        shadowCasterReach: 60,
+        fullQualitySurfaceMaps: true
     )
 
     /// Cheaper fallback for older devices.

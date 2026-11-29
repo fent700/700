@@ -59,6 +59,7 @@ final class WantedSystem {
     private var reportedTime: Float = 0
     private var clock: Float = 0
     private var lastMurder: Float = -10
+    private var lastCopAttack: Float = -100
     private var knownVehicle: ObjectIdentifier?
 
     /// A witness on the phone to the police: if they finish, the crime is reported.
@@ -101,10 +102,18 @@ final class WantedSystem {
         case .gunfire:
             stars = max(stars, 2)
         case .murder:
-            if clock - lastMurder > 2.5 { stars += 1; lastMurder = clock }
+            if clock - lastMurder > 5 { stars += 1; lastMurder = clock }
             stars = max(stars, 2)
         case .copAttacked:
-            stars = max(stars + 1, 3)
+            // Firing on police is three stars at once; keeping it up adds one
+            // every 8 s (every bullet that hit a cruiser used to add a star:
+            // two to six stars in about six seconds).
+            if stars < 3 {
+                stars = 3
+            } else if clock - lastCopAttack > 8 {
+                stars += 1
+            }
+            lastCopAttack = clock
         }
         stars = min(stars, WantedSystem.maxStars)
         heat.formUnion(newHeat)

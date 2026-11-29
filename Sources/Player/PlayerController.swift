@@ -605,7 +605,14 @@ final class PlayerController {
                              alignYaw: nil,
                              fovBoost: isSprinting ? tuning.sprintFOVBoost * min(moveSpeed / tuning.sprintSpeed, 1) : 0,
                              offset: shoulder + cameraRight * bob.x + SIMD3<Float>(0, bob.y, 0))
+            // Pulled in tight by a wall: fade her out instead of filling the screen with her head.
+            let eye = cameraRig.cameraNode.presentation.simdWorldPosition
+            let head = position + SIMD3<Float>(0, avatar.halfHeight * 0.75, 0)
+            let near = simd_distance(eye, head)
+            let opacity = CGFloat(min(max((near - 0.55) / 0.6, 0.12), 1))
+            if abs(avatar.node.opacity - opacity) > 0.02 { avatar.node.opacity = opacity }
         }
+        if controlMode == .driving, avatar.node.opacity < 1 { avatar.node.opacity = 1 }
     }
 
     // MARK: - On foot

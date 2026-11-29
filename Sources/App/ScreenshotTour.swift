@@ -194,6 +194,20 @@ final class ScreenshotTour {
         list.append(Step(name: "slim-jim", settle: 2.4) { c in c.input.pressInteract() })
         list.append(Step(name: "enter-car", settle: 4) { _ in })
         list.append(Step(name: "driving", settle: 3.5, setup: { _ in }, move: SIMD2<Float>(0.15, 0), gas: true))
+        // After dark: headlights, the street lamps lighting the road, tail lamps.
+        list.append(Step(name: "night-drive-headlights", settle: 3, setup: { c in
+            c.world.environment.timeOfDay.setHour(22.6)
+        }, move: SIMD2<Float>(0.05, 0), gas: true))
+        list.append(Step(name: "night-street-on-foot", settle: 2.5) { c in
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 125), heading: Float.pi, cameraPitch: -0.08)
+        })
+        // The container yard (it was plain black boxes at night).
+        list.append(Step(name: "container-yard-night", settle: 2.5) { c in
+            c.player.debugTeleport(to: SIMD3<Float>(-181, 0.2, -30), heading: Float.pi, cameraPitch: -0.1)
+        })
+        list.append(Step(name: "container-yard-day", settle: 3) { c in
+            c.world.environment.timeOfDay.setHour(11.5)
+        })
         return list
     }
 

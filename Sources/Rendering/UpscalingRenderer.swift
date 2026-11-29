@@ -175,6 +175,11 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
             let probe = self.probe
             commandBuffer.addCompletedHandler { _ in probe.evaluate() }
         }
+        // GPU time for the governor (scene + upscale + grade).
+        commandBuffer.addCompletedHandler { buffer in
+            let gpu = buffer.gpuEndTime - buffer.gpuStartTime
+            if gpu > 0 { GPUTiming.shared.add(milliseconds: gpu * 1000) }
+        }
         commandBuffer.present(drawable)
         commandBuffer.commit()
 

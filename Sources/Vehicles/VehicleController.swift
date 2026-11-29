@@ -294,7 +294,26 @@ final class VehicleController: Drivable {
         updateDrive(control: control, forwardSpeed: forwardSpeed, dt: dt)
         updateHandbrake(control: control, forwardSpeed: forwardSpeed, body: body, dt: dt)
         updateBodyMotion(velocity: world, forward: forward, left: left, dt: dt)
+        stabilizeRoll(body: body, forward: forward, right: left, dt: dt)
         recoverIfFlipped(presentation: presentation, forwardSpeed: forwardSpeed, body: body, dt: dt)
+    }
+
+    /// Arcade anti-roll: past ~9° of roll (kerbs, side swipes, PIT hits) a
+    /// torque about the car's own forward axis rights it and damps the roll
+    /// rate, so cars slide and spin instead of tumbling. Pitch is left alone
+    /// (ramps and slopes), so it only fights real flips.
+    private func stabilizeRoll(body: SCNPhysicsBody, forward: SIMD3<Float>, right: SIMD3<Float>, dt: Float) {
+        let rollSine = right.y                              // + = right side up
+        let av = body.angularVelocity
+        let spin = SIMD3<Float>(av.x, av.y, av.z) * av.w
+        let rollRate = simd_dot(spin, forward)
+        let excess = max(abs(rollSine) - 0.16, 0) * (rollSine >= 0 ? 1 : -1)
+        guard excess != 0 || abs(rollRate) > 0.6 else { return }
+        let mass = Float(body.mass)
+        let magnitude = -(excess * mass * 16 + rollRate * mass * 0.9)
+        guard abs(magnitude) > 1 else { return }
+        let axis = forward * (magnitude >= 0 ? 1 : -1)
+        body.applyTorque(SCNVector4(x: axis.x, y: axis.y, z: axis.z, w: abs(magnitude)), asImpulse: false)
     }
 
     // MARK: - Body motion
@@ -452,12 +471,12 @@ final class VehicleController: Drivable {
 
     private func recoverIfFlipped(presentation: SCNNode, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
         let up = presentation.simdConvertVector(SIMD3<Float>(0, 1, 0), to: nil)
-        if up.y < 0.3 && abs(forwardSpeed) < 2 {
+        if up.y < 0.3 && abs(forwardSpeed) < 3 {
             flippedTime += dt
         } else {
             flippedTime = 0
         }
-        guard flippedTime > 2.5 else { return }
+        guard flippedTime > 1.5 else { return }
         flippedTime = 0
 
         let facing = forwardDirection

@@ -185,8 +185,8 @@ enum AsphaltSurfaceShader {
     float gdaSunDot = max(dot(gdaRw, gdaSunW), 0.0);
     gdaSky += gdaLightColor * (pow(gdaSunDot, 900.0) * 9.0 + pow(gdaSunDot, 24.0) * 0.35) * step(0.0, gdaSunW.y);
     // City neon bouncing off the wet street at night: magenta / cyan banding near the horizon.
-    float3 gdaNeonColor = mix(float3(1.0, 0.18, 0.62), float3(0.15, 0.85, 1.0), 0.5 + 0.5 * sin(gdaAzimuth * 6.0));
-    gdaSky += gdaNeonColor * gdaNeon * exp(-gdaElevation * gdaElevation / 0.006) * 1.4;
+    float3 gdaNeonColor = mix(float3(1.0, 0.45, 0.6), float3(0.45, 0.8, 1.0), 0.5 + 0.5 * sin(gdaAzimuth * 6.0));
+    gdaSky += gdaNeonColor * gdaNeon * exp(-gdaElevation * gdaElevation / 0.006) * 0.8;
     float gdaSchlick = 0.02 + 0.98 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
     float gdaMirror = saturate(gdaPuddle + gdaDamp * 0.28) * gdaRange;
     _surface.emission.rgb += gdaSky * (gdaSchlick * gdaMirror);
@@ -204,11 +204,13 @@ enum AsphaltSurfaceShader {
         float gdaLUp = max(dot(gdaLh, gdaUp), 0.05);
         float gdaLT = dot(gdaLh, gdaT) / gdaLUp;
         float gdaLB = dot(gdaLh, gdaBi) / gdaLUp;
-        float gdaLampStreak = exp(-(gdaLT * gdaLT) / (0.12 * gdaStretch) - (gdaLB * gdaLB) / 0.0009);
-        gdaLampSum += gdaLampStreak * gdaLamp.w / (1.0 + gdaLampDist * gdaLampDist * 0.0012);
+        // Softer and shorter than a mirror streak: wet asphalt is rough, so the
+        // lamp reads as an elongated glow on the wet patches, not a bright pole.
+        float gdaLampStreak = exp(-(gdaLT * gdaLT) / (0.06 * gdaStretch) - (gdaLB * gdaLB) / 0.004);
+        gdaLampSum += gdaLampStreak * gdaLamp.w / (1.0 + gdaLampDist * gdaLampDist * 0.002);
     }
-    _surface.emission.rgb += gdaLampColor * gdaLampSum * (gdaStreakFresnel * 0.6 + 0.4)
-        * saturate(gdaMirror * 1.4 + gdaDamp * 0.4) * (0.35 + 0.65 * smoothstep(0.3, 0.8, gdaGrazing));
+    _surface.emission.rgb += gdaLampColor * gdaLampSum * (gdaStreakFresnel * 0.7 + 0.15)
+        * saturate(gdaMirror * 1.2 + gdaDamp * 0.15) * (0.3 + 0.7 * smoothstep(0.3, 0.8, gdaGrazing));
     """
 
     /// Every material carrying the shader (including LOD copies), for `setLight`.

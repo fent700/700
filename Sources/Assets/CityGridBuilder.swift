@@ -702,11 +702,12 @@ final class CityGridBuilder {
             for _ in 0..<3 {     // a few tries: the zones reject spots on the paths
                 let p = SIMD3<Float>(Float.random(in: -span...span, using: &rng), 0,
                                      Float.random(in: -span...span, using: &rng))
-                if !props.palms.isEmpty, Float.random(in: 0...1, using: &rng) < 0.5 {
+                // Only the modelled palms (the generated card-frond ones looked fake).
+                if !props.palms.isEmpty, Float.random(in: 0...1, using: &rng) < 0.6 {
                     let palm = props.palms[Int.random(in: 0..<props.palms.count, using: &rng)]
                     if addTreeInstance(palm, at: lawn + p, height: Float.random(in: 8...11, using: &rng),
                                        trunk: 0.22, crown: 2.4) { break }
-                } else if addPalm(at: lawn + p, height: Float.random(in: 7...12, using: &rng), hero: false) { break }
+                } else { break }
             }
         }
         for _ in 0..<26 {
@@ -816,15 +817,14 @@ final class CityGridBuilder {
     private func addPalm(at position: SIMD3<Float>, height: Float, hero: Bool) -> Bool {
         guard zones.allows(.palm, at: position, radius: 0.3) else { return false }
         let chunk = self.chunk(at: position)
-        if hero, let heroPalm {
-            let palm = heroPalm.clone()
-            palm.simdTransform = Transform3D.place(position: position,
-                                                   yaw: Float.random(in: 0..<(2 * Float.pi), using: &rng),
-                                                   scale: height)
-            heroNodes.append(palm)
-        } else {
-            chunk.builder.addPalm(base: position, height: height, trunk: palette.bark, frond: palette.frond, using: &rng)
-        }
+        // Only the modelled hero palms now: the generated ones (flat card fronds
+        // on plain cylinders) looked fake in the streets, beach and boulevards.
+        guard hero, let heroPalm else { return false }
+        let palm = heroPalm.clone()
+        palm.simdTransform = Transform3D.place(position: position,
+                                               yaw: Float.random(in: 0..<(2 * Float.pi), using: &rng),
+                                               scale: height)
+        heroNodes.append(palm)
         chunk.poles.addCylinder(radius: 0.22, height: height * 0.92, base: position)
         chunk.blockers.addSphere(radius: height * 0.28, center: position + SIMD3<Float>(0, height * 0.92, 0))
         return true
@@ -1019,10 +1019,14 @@ final class CityGridBuilder {
         // Palms (never shrubs) grow on the sand.
         zones.addParcel(center: SIMD3<Float>((sandMin + sandEnd) / 2, 0, 0),
                         size: SIMD2<Float>(sandEnd - sandMin + 1, 2 * half - 14), palms: true, shrubs: false)
-        for _ in 0..<34 {
-            let p = SIMD3<Float>(Float.random(in: sandMin...sandEnd, using: &rng), 0.01,
-                                 Float.random(in: (-half + 8)...(half - 8), using: &rng))
-            addPalm(at: p, height: Float.random(in: 8...13, using: &rng), hero: false)
+        // Modelled palms in loose groups along the sand (no generated card palms).
+        if !props.palms.isEmpty {
+            for _ in 0..<14 {
+                let p = SIMD3<Float>(Float.random(in: sandMin...sandEnd, using: &rng), 0.01,
+                                     Float.random(in: (-half + 8)...(half - 8), using: &rng))
+                let palm = props.palms[Int.random(in: 0..<props.palms.count, using: &rng)]
+                addTreeInstance(palm, at: p, height: Float.random(in: 9...13, using: &rng), trunk: 0.22, crown: 2.4)
+            }
         }
         // Tall slender palms round the house and along the boardwalk.
         if !props.palms.isEmpty {
@@ -1101,8 +1105,26 @@ final class CityGridBuilder {
         for (base, size) in warehouses {
             let yard = self.chunk(at: base)
             yard.builder.addBox(base: base, size: size, side: palette.roof, top: palette.metalPlate)
-            yard.builder.addBox(base: base + SIMD3<Float>(size.x / 2 + 0.05, 0, 0), size: SIMD3<Float>(0.1, 5, 8),
-                                side: palette.rustyMetal[1])
+            // Steel portal frames down both long walls, a parapet, roller doors and door lamps.
+            var z = -size.z / 2 + 2.5
+            while z < size.z / 2 - 1 {
+                for sx: Float in [-1, 1] {
+                    yard.builder.addBox(base: base + SIMD3<Float>(sx * (size.x / 2 + 0.12), 0, z),
+                                        size: SIMD3<Float>(0.24, size.y, 0.4), side: palette.metalPlate)
+                }
+                z += 5
+            }
+            yard.builder.addBox(base: base + SIMD3<Float>(0, size.y, 0), size: SIMD3<Float>(size.x + 0.5, 0.45, size.z + 0.5),
+                                side: palette.metalPlate)
+            for dz: Float in [-0.22, 0.22] {
+                let door = base + SIMD3<Float>(size.x / 2 + 0.06, 0, dz * size.z)
+                yard.builder.addBox(base: door, size: SIMD3<Float>(0.12, 5, 7), side: palette.rustyMetal[1])
+                let lamp = door + SIMD3<Float>(0.35, 5.6, 0)
+                yard.builder.withAtlasUV(palette.lampUV) {
+                    yard.builder.addBox(base: lamp, size: SIMD3<Float>(0.5, 0.25, 0.9), side: palette.emissive)
+                }
+                lampHeads.append(lamp)
+            }
             yard.addCollider(size: size, center: base + SIMD3<Float>(0, size.y / 2, 0))
         }
 
@@ -1129,9 +1151,10 @@ final class CityGridBuilder {
                     let base = SIMD3<Float>(cx, 0, cz)
                     let yard = self.chunk(at: base)
                     for level in 0..<stack {
-                        yard.builder.addBox(base: base + SIMD3<Float>(0, Float(level) * containerSize.y, 0),
-                                            size: containerSize,
-                                            side: palette.rustyMetal[Int.random(in: 0..<palette.rustyMetal.count, using: &rng)])
+                        addContainer(yard.builder, base: base + SIMD3<Float>(0, Float(level) * containerSize.y, 0),
+                                     size: containerSize,
+                                     shell: palette.rustyMetal[Int.random(in: 0..<palette.rustyMetal.count, using: &rng)],
+                                     doorsNorth: Float.random(in: 0...1, using: &rng) < 0.5)
                     }
                     let height = Float(stack) * containerSize.y
                     yard.addCollider(size: SIMD3<Float>(containerSize.x, height, containerSize.z),
@@ -1140,6 +1163,59 @@ final class CityGridBuilder {
                 cz += 9
             }
             cx += 6
+        }
+
+        // Floodlight masts down the middle aisle (lit after dark; the nearest
+        // light the player through `NightLightRig`).
+        for mz: Float in [-160, -60, 40, 140] {
+            let foot = SIMD3<Float>(-181, 0, mz)
+            let yard = self.chunk(at: foot)
+            yard.builder.addTube(path: [foot, foot + SIMD3<Float>(0, 14, 0)], radii: [0.3, 0.16], sides: 8,
+                                 material: palette.lampPost)
+            yard.builder.addBox(base: foot + SIMD3<Float>(0, 13.6, 0), size: SIMD3<Float>(2.6, 0.12, 0.3),
+                                side: palette.lampPost)
+            yard.builder.withAtlasUV(palette.lampUV) {
+                for dx: Float in [-0.9, 0, 0.9] {
+                    yard.builder.addBox(base: foot + SIMD3<Float>(dx, 13.1, 0.2), size: SIMD3<Float>(0.7, 0.45, 0.35),
+                                        side: palette.emissive)
+                }
+            }
+            lampHeads.append(foot + SIMD3<Float>(0, 13.2, 0))
+            yard.poles.addCylinder(radius: 0.3, height: 14, base: foot)
+        }
+    }
+
+    /// A 20 ft shipping container: corrugated sides (raised ribs), corner posts,
+    /// top rails and door lock bars on one end, instead of a plain box.
+    private func addContainer(_ builder: MeshBuilder, base: SIMD3<Float>, size: SIMD3<Float>, shell: SCNMaterial,
+                              doorsNorth: Bool) {
+        let rib: Float = 0.04
+        builder.addBox(base: base + SIMD3<Float>(0, 0.02, 0), size: SIMD3<Float>(size.x - 2 * rib, size.y - 0.04, size.z - 0.1),
+                       side: shell)
+        // Corrugation along both long sides.
+        let ribs = 9
+        let pitch = (size.z - 0.6) / Float(ribs)
+        for sx: Float in [-1, 1] {
+            for k in 0..<ribs {
+                let z = -size.z / 2 + 0.3 + pitch * (Float(k) + 0.5)
+                builder.addBox(base: base + SIMD3<Float>(sx * (size.x / 2 - rib / 2), 0.14, z),
+                               size: SIMD3<Float>(rib, size.y - 0.28, pitch * 0.42), side: shell)
+            }
+        }
+        // Corner posts and top rails (bare steel).
+        for sx: Float in [-1, 1] {
+            for sz: Float in [-1, 1] {
+                builder.addBox(base: base + SIMD3<Float>(sx * (size.x / 2 - 0.07), 0, sz * (size.z / 2 - 0.07)),
+                               size: SIMD3<Float>(0.15, size.y, 0.15), side: palette.metalPlate)
+            }
+            builder.addBox(base: base + SIMD3<Float>(sx * (size.x / 2 - 0.06), size.y - 0.14, 0),
+                           size: SIMD3<Float>(0.13, 0.14, size.z), side: palette.metalPlate)
+        }
+        // Doors: four vertical lock bars.
+        let end: Float = doorsNorth ? 1 : -1
+        for bx: Float in [-0.78, -0.3, 0.3, 0.78] {
+            builder.addBox(base: base + SIMD3<Float>(bx * size.x / 2, 0.2, end * (size.z / 2 - 0.02)),
+                           size: SIMD3<Float>(0.05, size.y - 0.4, 0.05), side: palette.metalPlate)
         }
     }
 

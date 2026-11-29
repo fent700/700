@@ -12,7 +12,10 @@ import simd
 /// - humid horizon haze: fog starts nearer and rises faster around golden hour
 ///   and takes a little of the sun's colour, so the far city melts into a warm haze
 /// - the procedural sky dome, camera exposure and the image-based-lighting map
-///   (sky + city skyline, regenerated every quarter game-hour off the render thread)
+///   (sky + city skyline, made off the render thread). Applying a new map makes
+///   SceneKit re-filter it on the render thread (~0.4–0.6 s on an iPhone 17), so
+///   it's only rebuilt when the sky has really changed and at most every
+///   2.5 minutes; in between, the map's intensity follows the time of day.
 /// - the wet-road streak light (`AsphaltSurfaceShader.setLight`)
 ///
 /// Colours are only pushed to SceneKit when they actually change, so the per-frame
@@ -34,10 +37,17 @@ final class EnvironmentController {
     private let pendingLock = NSLock()
     private var pendingEnvironment: UIImage?
     private var environmentInFlight = false
-    private var lastEnvironmentHour: Float = -100
-    /// Game hours between IBL refreshes. Each refresh makes SceneKit re-filter
-    /// the environment, so keep it infrequent.
-    private let environmentRefreshHours: Float = 0.25
+    /// What the current IBL map was made from, and real seconds since it was applied.
+    private var environmentSignature: [Float] = []
+    private var sinceEnvironment: Float = 0
+    private var forceEnvironment = false
+    /// Real seconds between IBL refreshes at the least (each one stalls a frame
+    /// or two while SceneKit re-filters the map: it was a hitch every 30 s).
+    private let environmentMinInterval: Float = 150
+    /// How far the sky must drift (summed colour / sun distance) before a refresh,
+    /// and the jump (clock set, tier change) that refreshes straight away.
+    private let environmentDrift: Float = 0.22
+    private let environmentJump: Float = 1.4
     /// Equirect width of the IBL map (height is half); lowered by the thermal governor.
     private(set) var reflectionResolution: Int
 
@@ -89,7 +99,7 @@ final class EnvironmentController {
         // First environment synchronously so the first frame is lit correctly.
         let state = timeOfDay.state()
         applyEnvironment(makeEnvironmentImage(for: state))
-        lastEnvironmentHour = state.hour
+        environmentSignature = EnvironmentController.signature(of: state)
         apply(state)
     }
 
@@ -104,11 +114,32 @@ final class EnvironmentController {
             defer { pendingEnvironment = nil }
             return pendingEnvironment
         }
-        if let ready { applyEnvironment(ready) }
+        if let ready {
+            applyEnvironment(ready)
+            sinceEnvironment = 0
+        }
 
-        if hourDistance(state.hour, lastEnvironmentHour) >= environmentRefreshHours {
+        sinceEnvironment += max(deltaTime, 0)
+        let drift = EnvironmentController.distance(EnvironmentController.signature(of: state), environmentSignature)
+        if forceEnvironment || drift > environmentJump || (drift > environmentDrift && sinceEnvironment > environmentMinInterval) {
+            forceEnvironment = false
             requestEnvironment(for: state)
         }
+    }
+
+    /// The sky colours and sun the IBL map is made from.
+    private static func signature(of state: TimeOfDay.State) -> [Float] {
+        let p = state.palette
+        let sun = state.toSun * state.sunVisibility
+        return [p.zenith.x, p.zenith.y, p.zenith.z, p.horizon.x, p.horizon.y, p.horizon.z,
+                p.ground.x, p.ground.y, p.ground.z, sun.x, sun.y, sun.z, state.sunVisibility]
+    }
+
+    private static func distance(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count else { return .infinity }
+        var sum: Float = 0
+        for i in a.indices { sum += abs(a[i] - b[i]) }
+        return sum
     }
 
     /// Called after the camera moved for this frame.
@@ -123,9 +154,11 @@ final class EnvironmentController {
     }
 
     /// Thermal / memory budget: how far shadows reach and how soft they are.
-    func applyShadowBudget(distance: Float, samples: Int) {
+    func applyShadowBudget(distance: Float, samples: Int, mapSize: Int) {
         guard let light = sun.light else { return }
         light.maximumShadowDistance = CGFloat(distance)
+        let size = CGSize(width: mapSize, height: mapSize)
+        if light.shadowMapSize != size { light.shadowMapSize = size }
         if light.shadowSampleCount != samples {
             light.shadowSampleCount = samples    // may recompile shaders once; only on tier changes
         }
@@ -138,7 +171,7 @@ final class EnvironmentController {
         let clamped = min(max(resolution, 64), 1024)
         guard clamped != reflectionResolution else { return }
         reflectionResolution = clamped
-        lastEnvironmentHour = -100
+        forceEnvironment = true
     }
 
     // MARK: - Lights, fog
@@ -182,11 +215,11 @@ final class EnvironmentController {
         // What puddles mirror: the sky gradient, the skyline below it, neon at night.
         let skyline = palette.horizon * 0.22 + palette.ground * 0.35 + palette.ambient * 0.04
         AsphaltSurfaceShader.setSky(zenith: palette.zenith * 1.25, horizon: palette.horizon * 1.35,
-                                    ground: skyline, neon: darkness * 0.9)
+                                    ground: skyline, neon: darkness * 0.3)
 
         // Hemisphere fill: cool sky from above (tilted to the shaded side) and a
         // warmer, dimmer flat bounce.
-        let cool = simd_mix(palette.zenith * 2.2, SIMD3<Float>(0.55, 0.66, 0.95), SIMD3<Float>(repeating: 0.55))
+        let cool = simd_mix(palette.zenith * 2.2, SIMD3<Float>(0.62, 0.68, 0.82), SIMD3<Float>(repeating: 0.6))
         let skyColor = simd_clamp(cool, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
         // Fills are dimmer in full sun, so shadows read darker and crisper.
         let fillScale = 1 - 0.28 * state.sunVisibility
@@ -225,7 +258,7 @@ final class EnvironmentController {
         // Aerial haze (AtmosphereTechnique): humid Miami air, thickest around golden
         // hour; at night a dim violet glow of city light instead of sky.
         let linearHaze = SIMD3<Float>(pow(haze.x, 2.2), pow(haze.y, 2.2), pow(haze.z, 2.2))
-        hazeColor = linearHaze * (1 - 0.55 * darkness) + SIMD3<Float>(0.035, 0.02, 0.05) * darkness
+        hazeColor = linearHaze * (1 - 0.55 * darkness) + SIMD3<Float>(0.03, 0.026, 0.03) * darkness
         hazeDensity = 0.0019 + 0.0018 * humid + 0.0004 * darkness
         sunGlow = (0.45 + 0.7 * humid) * (1 - darkness)
         // Brighter, higher-contrast reflections on paint, chrome and glass.
@@ -246,7 +279,7 @@ final class EnvironmentController {
             return false
         }
         guard !alreadyBusy else { return }
-        lastEnvironmentHour = state.hour
+        environmentSignature = EnvironmentController.signature(of: state)
 
         let width = reflectionResolution
         let wantsBackground = skyDome == nil
@@ -280,11 +313,6 @@ final class EnvironmentController {
             // The dome covers the background; keep it a cheap flat colour.
             scene.background.contents = ProceduralTextures.color(timeOfDay.state().palette.horizon)
         }
-    }
-
-    private func hourDistance(_ a: Float, _ b: Float) -> Float {
-        let d = abs(a - b).truncatingRemainder(dividingBy: 24)
-        return min(d, 24 - d)
     }
 
     // MARK: - Nodes

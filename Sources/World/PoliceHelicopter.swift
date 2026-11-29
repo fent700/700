@@ -107,10 +107,13 @@ final class PoliceHelicopter {
         // Searchlight: an additive cone from the nose down to the pool on the ground.
         beamMaterial.lightingModel = .constant
         beamMaterial.diffuse.contents = UIColor(red: 1, green: 0.97, blue: 0.85, alpha: 1)
+        // Additive blending adds the colour as is (transparency doesn't scale it),
+        // so the brightness lives in the colour's intensity: a full-strength cone
+        // was a solid white wedge on screen, worse at night with exposure raised.
         beamMaterial.blendMode = .add
         beamMaterial.writesToDepthBuffer = false
         beamMaterial.isDoubleSided = true
-        beamMaterial.transparency = 0.12
+        beamMaterial.diffuse.intensity = 0.04
         let cone = SCNCone(topRadius: 0.15, bottomRadius: 4.5, height: 1)
         cone.radialSegmentCount = 24
         cone.firstMaterial = beamMaterial
@@ -119,6 +122,7 @@ final class PoliceHelicopter {
         poolMaterial.lightingModel = .constant
         poolMaterial.diffuse.contents = ProceduralTextures.radialGlow(size: 128)
         poolMaterial.blendMode = .add
+        poolMaterial.diffuse.intensity = 0.25
         poolMaterial.writesToDepthBuffer = false
         poolMaterial.readsFromDepthBuffer = true
         let disc = SCNPlane(width: 11, height: 11)
@@ -238,11 +242,11 @@ final class PoliceHelicopter {
             beam.simdPosition = top + span * 0.5
             beam.simdScale = SIMD3<Float>(1, length, 1)
             beam.simdOrientation = simd_quatf(from: SIMD3<Float>(0, -1, 0), to: axis)
-            beamMaterial.transparency = CGFloat(0.025 + 0.03 * night)
+            beamMaterial.diffuse.intensity = CGFloat(0.018 + 0.03 * night)
         }
         if lit {
             pool.simdPosition = lightPoint
-            poolMaterial.transparency = CGFloat(0.18 + 0.22 * night)
+            poolMaterial.diffuse.intensity = CGFloat(0.12 + 0.2 * night)
         }
         return sees
     }

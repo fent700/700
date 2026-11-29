@@ -57,6 +57,38 @@ enum CompressedTextures {
         return texture
     }
 
+    /// The full-quality map: the source JPG/PNG decoded straight to an RGBA8 GPU
+    /// texture with a GPU-built mip chain (no CPU copy kept). ~8× the memory of
+    /// the ETC2 version, but no block artefacts: used for albedo and normal maps
+    /// when `RenderSettings.fullQualitySurfaceMaps` is on. Shares the ETC2 file's
+    /// average colour for far LODs.
+    static func loadFullQuality(folder: URL, sourceFile: String, srgb: Bool) -> MTLTexture? {
+        guard let loader else { return nil }
+        let url = folder.appendingPathComponent(sourceFile)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let options: [MTKTextureLoader.Option: Any] = [
+            .SRGB: NSNumber(value: srgb),
+            .generateMipmaps: NSNumber(value: true),
+            .allocateMipmaps: NSNumber(value: true),
+            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+        ]
+        guard let texture = try? loader.newTexture(URL: url, options: options) else { return nil }
+        texture.label = sourceFile
+        let compressedName = (sourceFile as NSString).deletingPathExtension + ".ktx"
+        let entry = manifest(for: folder)[compressedName] as? [String: Any]
+        let average = (entry?["average"] as? [NSNumber]).map {
+            SIMD3<Float>($0.count > 0 ? $0[0].floatValue : 0.5,
+                         $0.count > 1 ? $0[1].floatValue : 0.5,
+                         $0.count > 2 ? $0[2].floatValue : 0.5)
+        }
+        lock.withLock {
+            if let average { averages[ObjectIdentifier(texture as AnyObject)] = average }
+            bytesLoaded += texture.width * texture.height * 4 * 4 / 3
+        }
+        return texture
+    }
+
     /// Average sRGB colour (0...1) of a texture loaded by `load`, if known.
     static func average(of texture: MTLTexture) -> SIMD3<Float>? {
         lock.withLock { averages[ObjectIdentifier(texture as AnyObject)] }

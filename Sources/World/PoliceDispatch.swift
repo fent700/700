@@ -36,6 +36,7 @@ final class PoliceDispatch {
         var fireCooldown: Float = 1
         var sees = false
         var losAge: Float = 0
+        var redeployCooldown: Float = 0
         init(car: VehicleController) { self.car = car }
     }
 
@@ -76,7 +77,12 @@ final class PoliceDispatch {
 
     init(world: GameWorld, spec: VehicleSpec, model: VehicleModelAsset?) {
         self.world = world
-        self.spec = spec
+        // Pursuit tune: more power and a higher top speed than the parked
+        // version, or a sports car leaves every cruiser behind.
+        var pursuit = spec
+        pursuit.maxEngineForce *= 1.4
+        pursuit.topSpeedKmh = max(spec.topSpeedKmh * 1.3, 185)
+        self.spec = pursuit
         self.model = model
     }
 
@@ -179,7 +185,15 @@ final class PoliceDispatch {
                 world.combat.policeShot(from: muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld)
                 if hit { onShot(player.onFoot ? 8 : 5, muzzle) }
             }
-            if position.y < -20 || distance > 230 {
+            // Fallen hopelessly behind a fast car (and out of sight): re-enter the
+            // chase from a junction near the player instead of trailing forever.
+            unit.redeployCooldown -= dt
+            let behindCamera = simd_dot(simd_normalize(position - player.position + SIMD3<Float>(0, 0.001, 0)),
+                                        cameraForward) < -0.2
+            let lagging = player.vehicle != nil && distance > 110 && behindCamera && !unit.sees
+                && unit.redeployCooldown <= 0 && wanted.status == .seen
+            if position.y < -20 || distance > 230 || lagging {
+                unit.redeployCooldown = 8
                 deploy(unit, near: player.position, cameraForward: cameraForward)
             }
         }

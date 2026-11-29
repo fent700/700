@@ -357,7 +357,7 @@ enum ProceduralTextures {
                     let neonMix = 0.5 + 0.5 * sin(longitude * 5)
                     let neonColor = simd_mix(SIMD3<Float>(1.0, 0.2, 0.62), SIMD3<Float>(0.18, 0.85, 1.0),
                                              SIMD3<Float>(repeating: neonMix))
-                    color += neonColor * (exp(-abs(latitudeDegrees - 2) / 4) * (0.08 + 0.42 * night))
+                    color += neonColor * (exp(-abs(latitudeDegrees - 2) / 4) * (0.04 + 0.16 * night))
                 }
                 for spot in spots {
                     let d = simd_dot(dir, spot)

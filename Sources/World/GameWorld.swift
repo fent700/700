@@ -5,7 +5,6 @@ import simd
 /// The playable world: the scene graph plus world-level systems.
 final class GameWorld {
     let scene: SCNScene
-    let testBlock: SCNNode
     let vehicles = VehicleSystem()
     /// Time of day, sun / moon, sky dome, haze and image-based lighting.
     let environment: EnvironmentController
@@ -64,6 +63,8 @@ final class GameWorld {
     private var lastFocus = SIMD3<Float>(0, 0, 9)
     /// Street-lamp heads and the reusable buffers that pick the nearest few for road reflections.
     private var lampHeads: [SIMD3<Float>] = []
+    /// Headlights and the street lamps nearest the player, after dark.
+    private var nightLights: NightLightRig?
     private var lampBest: [SIMD4<Float>] = []
     private var lampSelection: [SIMD4<Float>] = []
     private var lampFrame = 0
@@ -81,8 +82,6 @@ final class GameWorld {
     let playerSpawnPoint = SIMD3<Float>(0, 1.2, 9)
 
     /// Spin rate for the test block (radians per second).
-    private let testBlockSpinRate: Float = 0.35
-    private var testBlockAngle: Float = 0
     private let water: SCNMaterial?
     private var waterTime: Float = 0
 
@@ -100,9 +99,8 @@ final class GameWorld {
         let size = CGFloat(GameConfig.worldSize)
         let groundCollider = WorldBuilder.makeGroundCollider(size: size)
         let walls = WorldBuilder.makeBoundaryWalls(size: size)
-        let testBlock = WorldBuilder.makeTestBlock(size: 2)
 
-        for node in [groundCollider, walls, testBlock] {
+        for node in [groundCollider, walls] {
             scene.rootNode.addChildNode(node)
         }
 
@@ -144,7 +142,6 @@ final class GameWorld {
         self.environment = environment
         self.lod = lod
         self.lodLibrary = assets.lod
-        self.testBlock = testBlock
         self.cityDrawCalls = assets.city?.drawCallEstimate ?? 0
         self.water = assets.city?.water
         self.vehicleCatalog = assets.vehicles.map { ($0.spec, $0.model) }
@@ -295,8 +292,6 @@ final class GameWorld {
         let dt = Float(deltaTime)
         lastDeltaTime = dt
         environment.update(deltaTime: dt)
-        testBlockAngle = (testBlockAngle + testBlockSpinRate * dt).truncatingRemainder(dividingBy: 2 * Float.pi)
-        testBlock.simdEulerAngles = SIMD3<Float>(0, testBlockAngle, 0)
 
         // Drift the ocean ripples (UVs are in metres; ripples tile every 8 m).
         if let water {
@@ -347,6 +342,9 @@ final class GameWorld {
         if simd_length_squared(flat) > 1e-6 { lastCameraForward = simd_normalize(flat) }
         let focus = player?.focusPosition ?? cameraPosition
         lastFocus = focus
+        if nightLights == nil { nightLights = NightLightRig(scene: scene) }
+        nightLights?.update(darkness: environment.darkness, focus: focus, lampHeads: lampHeads,
+                            car: player?.drivenVehicle, time: CACurrentMediaTime(), deltaTime: lastDeltaTime)
         police?.cameraPosition = cameraPosition
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
 
@@ -450,7 +448,7 @@ final class GameWorld {
             lampBest[slot] = SIMD4<Float>(head, distanceSquared)
         }
         for best in lampBest where best.w.isFinite {
-            lampSelection.append(SIMD4<Float>(best.x, best.y, best.z, level * 1.7))
+            lampSelection.append(SIMD4<Float>(best.x, best.y, best.z, level * 1.2))
         }
         AsphaltSurfaceShader.setLamps(lampSelection)
     }
@@ -463,7 +461,8 @@ final class GameWorld {
         ambientOcclusion = budget.ambientOcclusion
         lightShaftScale = budget.lightShafts
         reflectionsEnabled = budget.reflections
-        environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
+        environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples,
+                                      mapSize: budget.shadowMapSize)
         environment.applyReflectionBudget(resolution: budget.reflectionResolution, cloudOctaves: budget.cloudOctaves)
         lod.setShadowDistance(budget.shadowDistance)
         cityLife?.setBudget(CityLifeSystem.Budget(traffic: budget.traffic, pedestrians: budget.pedestrians))
