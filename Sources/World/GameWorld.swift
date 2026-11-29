@@ -33,6 +33,14 @@ final class GameWorld {
 
     // Last frame's view, used by the traffic update that runs before physics.
     private var lastFocus = SIMD3<Float>(0, 0, 9)
+    /// Street-lamp heads and the reusable buffers that pick the nearest few for road reflections.
+    private var lampHeads: [SIMD3<Float>] = []
+    private var lampBest: [SIMD4<Float>] = []
+    private var lampSelection: [SIMD4<Float>] = []
+    private var lampFrame = 0
+    private var ambientOcclusion: Float = 0.9
+    private var appliedAmbientOcclusion: Float = -1
+    private var lightShaftScale: Float = 1
     private var lastCameraForward = SIMD3<Float>(0, 0, -1)
     private var lastOnFootPlayer: SIMD3<Float>?
     private var lastDeltaTime: Float = 0
@@ -70,6 +78,7 @@ final class GameWorld {
         }
 
         if let city = assets.city {
+            lampHeads = city.lampHeads
             // The city brings its own paved ground, beach and ocean.
             for node in city.chunks + city.colliders + city.heroNodes {
                 scene.rootNode.addChildNode(node)
@@ -179,6 +188,13 @@ final class GameWorld {
         environment.updateView(camera: camera)
         let cameraPosition = camera.simdWorldPosition
         let viewport = renderer?.currentViewport.size ?? .zero
+        updateLightShafts(camera: camera, viewport: viewport)
+        if let lens = camera.camera, abs(ambientOcclusion - appliedAmbientOcclusion) > 0.001 {
+            appliedAmbientOcclusion = ambientOcclusion
+            lens.screenSpaceAmbientOcclusionIntensity = CGFloat(ambientOcclusion)
+        }
+        lampFrame &+= 1
+        if lampFrame % 4 == 0 { updateLampReflections(camera: cameraPosition, forward: camera.simdWorldFront) }
         let frustum = ViewFrustum(camera: camera, viewport: viewport)
         lod.update(cameraPosition: cameraPosition, frustum: frustum, lightTravel: environment.lightTravel)
 
@@ -227,8 +243,63 @@ final class GameWorld {
         return SIMD3<Float>(sin(minimapHeadingAngle), 0, cos(minimapHeadingAngle))
     }
 
+    /// Sun position on screen and shaft strength for `DisplayGradePass`: strongest
+    /// with a low sun in view, gone when the sun is behind the camera or set.
+    private func updateLightShafts(camera: SCNNode, viewport: CGSize) {
+        var state = LightShaftSource.State()
+        if let lens = camera.camera, viewport.width > 1, viewport.height > 1, lightShaftScale > 0 {
+            let projection = simd_float4x4(lens.projectionTransform(withViewportSize: viewport))
+            let view = simd_inverse(camera.simdWorldTransform)
+            let toSun = environment.toSun
+            let clip = projection * view * SIMD4<Float>(toSun, 0)
+            if clip.w > 1e-4 {
+                let ndc = SIMD2<Float>(clip.x, clip.y) / clip.w
+                state.sun = SIMD2<Float>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)
+                let onScreen = 1 - TimeOfDay.smoothstep(0.9, 1.7, max(abs(ndc.x), abs(ndc.y)))
+                let low = 1 - TimeOfDay.smoothstep(0.3, 0.8, toSun.y)
+                let strength = onScreen * environment.sunVisibility * (1 - environment.darkness)
+                    * (0.4 + 0.6 * low) * lightShaftScale
+                state.color = environment.sunColor * strength
+            }
+        }
+        LightShaftSource.shared.set(state)
+    }
+
+    /// The (up to) six nearest street lamps ahead of the camera, for the wet-road
+    /// streaks; lit only after dark. Fixed buffers, so no allocation per frame.
+    private func updateLampReflections(camera: SIMD3<Float>, forward: SIMD3<Float>) {
+        let count = AsphaltSurfaceShader.lampCount
+        if lampBest.count != count { lampBest = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, 0, .infinity), count: count) }
+        let level = (environment.darkness * 20).rounded() / 20
+        lampSelection.removeAll(keepingCapacity: true)
+        guard level > 0.02, !lampHeads.isEmpty else {
+            AsphaltSurfaceShader.setLamps(lampSelection)
+            return
+        }
+        for i in 0..<count { lampBest[i] = SIMD4<Float>(0, 0, 0, .infinity) }
+        let flat = SIMD2<Float>(forward.x, forward.z)
+        for head in lampHeads {
+            let d = head - camera
+            let distanceSquared = d.x * d.x + d.z * d.z
+            guard distanceSquared < 4900, d.x * flat.x + d.z * flat.y > -0.3 * distanceSquared.squareRoot() else { continue }
+            guard distanceSquared < lampBest[count - 1].w else { continue }
+            var slot = count - 1
+            while slot > 0, lampBest[slot - 1].w > distanceSquared {
+                lampBest[slot] = lampBest[slot - 1]
+                slot -= 1
+            }
+            lampBest[slot] = SIMD4<Float>(head, distanceSquared)
+        }
+        for best in lampBest where best.w.isFinite {
+            lampSelection.append(SIMD4<Float>(best.x, best.y, best.z, level * 2.4))
+        }
+        AsphaltSurfaceShader.setLamps(lampSelection)
+    }
+
     /// Applies a thermal / memory budget from `PerformanceGovernor`.
     func apply(_ budget: PerformanceGovernor.Budget) {
+        ambientOcclusion = budget.ambientOcclusion
+        lightShaftScale = budget.lightShafts
         environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
         environment.applyReflectionBudget(resolution: budget.reflectionResolution, cloudOctaves: budget.cloudOctaves)
         lod.setShadowDistance(budget.shadowDistance)

@@ -89,6 +89,13 @@ final class CameraRig {
             camera.bloomIntensity = 0.42
             camera.bloomThreshold = 1.0
             camera.bloomBlurRadius = 12
+            // Contact shadows under cars, kerbs, planters and in building corners
+            // (off when the phone is hot; see PerformanceGovernor).
+            camera.screenSpaceAmbientOcclusionIntensity = 0.9
+            camera.screenSpaceAmbientOcclusionRadius = 0.45
+            camera.screenSpaceAmbientOcclusionBias = 0.03
+            camera.screenSpaceAmbientOcclusionDepthThreshold = 0.25
+            camera.screenSpaceAmbientOcclusionNormalThreshold = 0.35
             camera.vignettingPower = 0.7
             camera.vignettingIntensity = 0.28
         }
@@ -103,6 +110,15 @@ final class CameraRig {
     }
 
     /// Manual orbit from the right-hand drag zone. `delta` is in screen points.
+    /// Points the camera (screenshot tour / debugging): orbit yaw and pitch, held
+    /// as if the player had just looked there.
+    func setOrbit(yaw newYaw: Float, pitch newPitch: Float) {
+        yaw = shortestAngle(from: 0, to: newYaw)
+        pitch = clamp(newPitch, pitchRange)
+        timeSinceLook = 0
+        yawVelocity = 0
+    }
+
     func addLook(_ delta: SIMD2<Float>, sensitivity: Float) {
         guard delta != .zero else { return }
         yaw = shortestAngle(from: 0, to: yaw - delta.x * sensitivity)

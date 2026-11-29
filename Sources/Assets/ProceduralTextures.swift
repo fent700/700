@@ -299,6 +299,14 @@ enum ProceduralTextures {
         let warmWindow = SIMD3<Float>(1.0, 0.72, 0.42)
         let neon: [SIMD3<Float>] = [SIMD3<Float>(1.0, 0.25, 0.65), SIMD3<Float>(0.25, 0.9, 1.0),
                                     SIMD3<Float>(0.75, 0.4, 1.0)]
+        // Overhead "softbox" spots: bright patches high in the sky (cloud
+        // breaks by day, street-light glow at night) so glossy paint and chrome
+        // always carry a few crisp highlights instead of reading as flat grey.
+        let spots: [SIMD3<Float>] = [SIMD3<Float>(0.3, 0.9, -0.3), SIMD3<Float>(-0.5, 0.8, 0.33),
+                                     SIMD3<Float>(0.1, 0.75, 0.65), SIMD3<Float>(-0.2, 0.95, -0.25),
+                                     SIMD3<Float>(0.62, 0.7, 0.35)].map { simd_normalize($0) }
+        let spotColor = simd_mix(SIMD3<Float>(1.0, 0.97, 0.92), SIMD3<Float>(1.0, 0.7, 0.42),
+                                 SIMD3<Float>(repeating: night)) * (0.55 + 0.25 * sunVisibility)
         for y in 0..<height {
             let latitude = (0.5 - (Float(y) + 0.5) / Float(height)) * Float.pi
             let up = sin(latitude)
@@ -340,7 +348,22 @@ enum ProceduralTextures {
                 let scatter = (mie * palette.mie + 0.06 * rayleigh * horizonWeight) * sunVisibility
                 // Broad soft glow instead of a disk: IBL is heavily prefiltered anyway.
                 let glow = pow(max(cosTheta, 0), 24) * 0.8 * sunVisibility
-                canvas.set(x, y, base + palette.sun * (scatter + glow))
+                var color = base + palette.sun * (scatter + glow)
+                // Hot sunset band hugging the horizon (strongest toward the sun).
+                let band = exp(-abs(latitudeDegrees) / 5) * (0.35 + 0.65 * max(cosTheta, 0)) * sunVisibility
+                color += palette.sun * band * 0.55
+                // Neon / city bounce just above and below the horizon: magenta and cyan.
+                if latitudeDegrees < 10 {
+                    let neonMix = 0.5 + 0.5 * sin(longitude * 5)
+                    let neonColor = simd_mix(SIMD3<Float>(1.0, 0.2, 0.62), SIMD3<Float>(0.18, 0.85, 1.0),
+                                             SIMD3<Float>(repeating: neonMix))
+                    color += neonColor * (exp(-abs(latitudeDegrees - 2) / 4) * (0.08 + 0.42 * night))
+                }
+                for spot in spots {
+                    let d = simd_dot(dir, spot)
+                    color += spotColor * max(0, (d - 0.985) / 0.015)
+                }
+                canvas.set(x, y, color)
             }
         }
         return canvas.image()

@@ -149,6 +149,16 @@ final class PlayerController {
     var weapon: Int { avatar.weapon.rawValue }
     var hasWeapons: Bool { avatar.hasWeapons }
 
+    /// Puts the player (on foot) at `position` facing `heading` (radians about +Y,
+    /// 0 = +Z), with the camera behind. For the screenshot tour / debugging.
+    func debugTeleport(to position: SIMD3<Float>, heading newHeading: Float, cameraPitch: Float = -0.2) {
+        guard case .onFoot = state else { return }
+        avatar.activate(at: position + SIMD3<Float>(0, avatar.halfHeight + 0.05, 0))
+        heading = newHeading
+        avatar.setHeading(newHeading)
+        cameraRig.setOrbit(yaw: newHeading + Float.pi, pitch: cameraPitch)
+    }
+
     /// Unarmed → pistol → knife → unarmed.
     private func cycleWeapon() {
         let order: [CharacterRig.Weapon] = [.none, .pistol, .knife]

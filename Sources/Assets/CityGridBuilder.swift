@@ -117,6 +117,7 @@ final class CityGridBuilder {
     private var chunks: [ChunkKey: CityChunk] = [:]
     private var chunkOrder: [ChunkKey] = []
     private var heroNodes: [SCNNode] = []
+    private var lampHeads: [SIMD3<Float>] = []
     private var landmarkCursor = 0
     private var zones = VegetationZones()
 
@@ -272,7 +273,7 @@ final class CityGridBuilder {
         }
         return CityAsset(chunks: nodes, colliders: colliders, heroNodes: heroNodes, ocean: makeOcean(),
                          water: palette.water, drawCallEstimate: drawCalls + heroNodes.count * 3,
-                         triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork())
+                         triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork(), lampHeads: lampHeads)
     }
 
     /// Mid: ~35 cm clusters with lighter materials. Far: ~1.6 m clusters,
@@ -925,6 +926,7 @@ final class CityGridBuilder {
             builder.addBox(base: armEnd - SIMD3<Float>(0, 0.35, 0), size: SIMD3<Float>(0.6, 0.3, 0.35),
                            side: palette.emissive)
         }
+        lampHeads.append(armEnd - SIMD3<Float>(0, 0.3, 0))
         chunk.poles.addCylinder(radius: 0.15, height: 6, base: base)
     }
 

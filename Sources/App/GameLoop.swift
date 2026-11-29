@@ -23,6 +23,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
     var governor: PerformanceGovernor?
     /// Called (on the render thread) when the governor wants a different internal resolution.
     var onRenderScaleChange: ((Float) -> Void)?
+    /// CI screenshot tour (launch argument `-GDATour` only).
+    var tour: ScreenshotTour?
 
     private var lastUpdateTime: TimeInterval?
     private var lastDeltaTime: TimeInterval = 0
@@ -54,6 +56,9 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
             onRenderScaleChange?(budget.renderScale)
         }
 
+        if let tour, let player, let world, let input {
+            tour.update(time: time, context: ScreenshotTour.Context(player: player, world: world, input: input))
+        }
         let frameInput = input?.consume() ?? InputSnapshot()
         player?.update(deltaTime: deltaTime, input: frameInput)
         world?.update(deltaTime: deltaTime)

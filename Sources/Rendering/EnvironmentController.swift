@@ -47,6 +47,12 @@ final class EnvironmentController {
     private(set) var duskLift: Float = 0
     /// 0 … 1 around golden hour and sunset: humid haze.
     private(set) var goldenHour: Float = 0
+    /// 0 by day … 1 at night: windows, neon and street lamps.
+    private(set) var darkness: Float = 0
+    /// Sun direction (toward the sun) and visibility, for the light shafts.
+    private(set) var toSun = SIMD3<Float>(0, 1, 0)
+    private(set) var sunVisibility: Float = 1
+    private(set) var sunColor = SIMD3<Float>(1, 0.8, 0.6)
 
     // Last values pushed to SceneKit (colours are rebuilt only when these move).
     private var appliedKey = SIMD4<Float>(repeating: -1)
@@ -146,8 +152,9 @@ final class EnvironmentController {
                 light.color = ProceduralTextures.color(state.lightColor)
                 light.intensity = CGFloat(state.lightIntensity)
             }
-            // Shadow opacity: softer at dusk so shaded cars / roads don't crush to black.
-            let opacity = 0.3 + 0.32 * state.sunVisibility * (1 - 0.35 * duskLift)
+            // Shadow opacity: strong, crisp-edged sun shadows by day (up to 88 %),
+            // a little softer at dusk so shaded cars / roads don't crush to black.
+            let opacity = 0.42 + 0.46 * state.sunVisibility * (1 - 0.3 * duskLift)
             if abs(opacity - appliedShadow) > 0.004 {
                 appliedShadow = opacity
                 light.shadowColor = UIColor(white: 0, alpha: CGFloat(opacity))
@@ -155,6 +162,10 @@ final class EnvironmentController {
         }
         // Windows, neon and lamps come up as the sun goes down.
         let darkness = 1 - TimeOfDay.smoothstep(-0.03, 0.14, state.toSun.y)
+        self.darkness = darkness
+        toSun = simd_normalize(state.toSun)
+        sunVisibility = state.sunVisibility
+        sunColor = state.lightColor
         NightLights.shared.apply(darkness: darkness)
         sun.simdPosition = SIMD3<Float>(0, 60, 0)
         let travel = simd_normalize(state.lightTravel)
@@ -163,12 +174,18 @@ final class EnvironmentController {
         sun.simdLook(at: sun.simdPosition + travel, up: up, localFront: SIMD3<Float>(0, 0, -1))
         // Wet-road streak: the key light, scaled to emission units (≈ lux / 1000).
         AsphaltSurfaceShader.setLight(towardLight: -travel, color: state.lightColor * (state.lightIntensity / 1000 * 1.3))
+        // What puddles mirror: the sky gradient, the skyline below it, neon at night.
+        let skyline = palette.horizon * 0.22 + palette.ground * 0.35 + palette.ambient * 0.04
+        AsphaltSurfaceShader.setSky(zenith: palette.zenith * 1.25, horizon: palette.horizon * 1.35,
+                                    ground: skyline, neon: darkness * 0.9)
 
         // Hemisphere fill: cool sky from above (tilted to the shaded side) and a
         // warmer, dimmer flat bounce.
         let cool = simd_mix(palette.zenith * 2.2, SIMD3<Float>(0.55, 0.66, 0.95), SIMD3<Float>(repeating: 0.55))
         let skyColor = simd_clamp(cool, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
-        let sky = SIMD4<Float>(skyColor, palette.ambientIntensity * 0.85)
+        // Fills are dimmer in full sun, so shadows read darker and crisper.
+        let fillScale = 1 - 0.28 * state.sunVisibility
+        let sky = SIMD4<Float>(skyColor, palette.ambientIntensity * 0.85 * fillScale)
         if let light = skyFill.light, changed(sky, appliedSky, colorTolerance: 0.004, scalarTolerance: 1) {
             appliedSky = sky
             light.color = ProceduralTextures.color(skyColor)
@@ -184,7 +201,7 @@ final class EnvironmentController {
         let bounceColor = simd_mix(palette.ambient, palette.ground * 1.6 + SIMD3<Float>(0.08, 0.06, 0.04),
                                    SIMD3<Float>(repeating: 0.35))
         let bounce = SIMD4<Float>(simd_clamp(bounceColor, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)),
-                                  palette.ambientIntensity * 0.6)
+                                  palette.ambientIntensity * 0.6 * fillScale)
         if let light = fill.light, changed(bounce, appliedAmbient, colorTolerance: 0.004, scalarTolerance: 1) {
             appliedAmbient = bounce
             light.color = ProceduralTextures.color(SIMD3<Float>(bounce.x, bounce.y, bounce.z))
@@ -200,7 +217,8 @@ final class EnvironmentController {
             appliedFog = haze
             scene.fogColor = ProceduralTextures.color(haze)
         }
-        scene.lightingEnvironment.intensity = CGFloat(palette.iblIntensity)
+        // Brighter, higher-contrast reflections on paint, chrome and glass.
+        scene.lightingEnvironment.intensity = CGFloat(palette.iblIntensity * 1.3)
     }
 
     private func changed(_ a: SIMD4<Float>, _ b: SIMD4<Float>, colorTolerance: Float, scalarTolerance: Float) -> Bool {

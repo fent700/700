@@ -316,6 +316,7 @@ final class MaterialPalette {
         material.roughness.contents = maps.roughness
         material.metalness.contents = NSNumber(value: metalness)
         tile(material, width: 12, height: 12.8)
+        WindowShader.apply(to: material)
         if let normal = normalSource?.normal {
             material.normal.contents = normal
             material.normal.intensity = 0.6

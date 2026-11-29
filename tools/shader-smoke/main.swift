@@ -229,7 +229,7 @@ func rgba(_ image: CGImage) -> [UInt8] {
 
 // MARK: - Display grade (the MetalFX backend's final pass)
 
-func grade(_ image: CGImage?, table: [UInt8]) -> CGImage? {
+func grade(_ image: CGImage?, table: [UInt8], shafts: LightShaftSource.State = LightShaftSource.State()) -> CGImage? {
     guard let image, let library,
           let pass = DisplayGradePass(device: device, library: library, outputFormat: .rgba8Unorm_srgb, table: table)
     else {
@@ -253,7 +253,8 @@ func grade(_ image: CGImage?, table: [UInt8]) -> CGImage? {
         sourceTexture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
                               withBytes: raw.baseAddress!, bytesPerRow: width * 4)
     }
-    guard pass.encode(commandBuffer: commandBuffer, source: sourceTexture, destination: destinationTexture) else {
+    guard pass.encode(commandBuffer: commandBuffer, source: sourceTexture, destination: destinationTexture,
+                      shafts: shafts) else {
         print("ERROR: DisplayGradePass encoded nothing")
         return nil
     }
@@ -310,6 +311,11 @@ let graded = grade(plain, table: filmic)
 write(plain, "smoke-no-grade.png")
 write(graded, "smoke-filmic.png")
 write(grade(towardSun, table: filmic), "smoke-wet-road-toward-sun.png")
+// Light shafts with the sun near the top of the toward-sun view.
+var shaftState = LightShaftSource.State()
+shaftState.sun = SIMD2<Float>(0.5, 0.42)
+shaftState.color = SIMD3<Float>(1.0, 0.78, 0.5)
+write(grade(towardSun, table: filmic, shafts: shaftState), "smoke-light-shafts.png")
 
 // The identity table through the grade pass must reproduce the frame: proves the
 // LUT layout, texel-centre sampling and the sRGB decode/encode round trip.

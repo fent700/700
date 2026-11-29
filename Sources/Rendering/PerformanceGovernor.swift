@@ -47,11 +47,15 @@ final class PerformanceGovernor: @unchecked Sendable {
         var cloudOctaves: Int
         /// Width of the IBL / reflection map (height is half).
         var reflectionResolution: Int
+        /// Screen-space ambient occlusion strength (0 = off).
+        var ambientOcclusion: Float
+        /// Light-shaft (god ray) strength, 0 … 1.
+        var lightShafts: Float
     }
 
-    /// The game's footprint budget is 2.5 GB: start shedding detail well before it.
-    static let softMemoryLimitMB = 2200
-    static let hardMemoryLimitMB = 2450
+    /// The game's footprint budget is 1.2 GB: start shedding detail well before it.
+    static let softMemoryLimitMB = 1000
+    static let hardMemoryLimitMB = 1150
 
     private let settings: RenderSettings
     private let lock = NSLock()
@@ -104,17 +108,20 @@ final class PerformanceGovernor: @unchecked Sendable {
         case .full:
             return Budget(tier: .full, shadowDistance: settings.maxShadowDistance, shadowSamples: settings.shadowSamples,
                           traffic: 10, pedestrians: 18, renderScale: settings.renderScale, lodScale: 1,
-                          cloudOctaves: 5, reflectionResolution: settings.iblResolution)
+                          cloudOctaves: 5, reflectionResolution: settings.iblResolution,
+                          ambientOcclusion: 0.9, lightShafts: 1)
         case .reduced:
             return Budget(tier: .reduced, shadowDistance: min(45, settings.maxShadowDistance),
                           shadowSamples: settings.shadowSamples, traffic: 8, pedestrians: 10,
                           renderScale: max(settings.renderScale * 0.9, 0.6), lodScale: 0.8,
-                          cloudOctaves: 3, reflectionResolution: max(settings.iblResolution / 2, 128))
+                          cloudOctaves: 3, reflectionResolution: max(settings.iblResolution / 2, 128),
+                          ambientOcclusion: 0, lightShafts: 0.7)
         case .minimal:
             return Budget(tier: .minimal, shadowDistance: min(25, settings.maxShadowDistance),
                           shadowSamples: max(settings.shadowSamples / 2, 1), traffic: 8, pedestrians: 6,
                           renderScale: max(settings.renderScale * 0.84, 0.6), lodScale: 0.65,
-                          cloudOctaves: 2, reflectionResolution: max(settings.iblResolution / 4, 64))
+                          cloudOctaves: 2, reflectionResolution: max(settings.iblResolution / 4, 64),
+                          ambientOcclusion: 0, lightShafts: 0)
         }
     }
 

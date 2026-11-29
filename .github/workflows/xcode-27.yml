@@ -100,6 +100,7 @@ jobs:
             Sources/Shaders/VehicleShaders.swift \
             Sources/Rendering/ColorGrading.swift \
             Sources/Rendering/DisplayGradePass.swift \
+            Sources/Rendering/LightShaftSource.swift \
             Sources/Rendering/TimeOfDay.swift \
             tools/shader-smoke/main.swift
           "$OUT/shader-smoke" "$OUT" "$OUT/shaders.metallib" 2>&1 | tee "$OUT/smoke.log"

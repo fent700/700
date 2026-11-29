@@ -80,6 +80,11 @@ final class TimeOfDay: @unchecked Sendable {
 
     var hour: Float { lock.withLock { currentHour } }
 
+    /// Jumps the clock (screenshot tour / debugging).
+    func setHour(_ hour: Float) {
+        lock.withLock { currentHour = hour.truncatingRemainder(dividingBy: 24) }
+    }
+
     func setCloudOctaves(_ octaves: Int) {
         lock.withLock { cloudOctaves = Float(min(max(octaves, 1), 6)) }
     }

@@ -123,6 +123,7 @@ final class GameViewController: UIViewController {
         attachScene()
         gameLoop.world = world
         gameLoop.player = player
+        if ScreenshotTour.isRequested { gameLoop.tour = ScreenshotTour() }
         session.hud.setLoading(nil)
         UIApplication.shared.isIdleTimerDisabled = true
     }

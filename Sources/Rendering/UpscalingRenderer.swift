@@ -152,7 +152,8 @@ final class MetalFXRenderBackend: NSObject, MTKViewDelegate {
             return
         }
         let graded = gradePass?.encode(commandBuffer: commandBuffer, source: outputTexture,
-                                       destination: drawable.texture) ?? false
+                                       destination: drawable.texture,
+                                       shafts: LightShaftSource.shared.get()) ?? false
         var probing = false
         if !graded || probeDue, let blit = commandBuffer.makeBlitCommandEncoder() {
             if !graded {

@@ -9,9 +9,18 @@ import simd
 /// sidewalks with lower wetness.
 ///
 /// What it does per pixel:
-/// - world-space two-octave value noise → damp patches and puddles
-/// - wet areas darken the albedo and lower roughness; puddles go glossy
-///   (roughness 0.18) with a flattened normal so they reflect the sky
+/// - world-space two-octave value noise → high-contrast damp patches and puddles
+/// - roughness: dry asphalt 0.85, damp 0.35, puddles 0.03 (see below); wet
+///   areas darken the albedo (puddles most: a film of water over black tar)
+/// - **mirror reflections**: puddles (and, softer, damp patches) add an
+///   analytic reflection of the sky along `reflect(−V, N)`, weighted by Schlick
+///   Fresnel: the zenith → horizon sunset gradient, a sharp sun / moon glint,
+///   the skyline below the horizon and, at night, a magenta / cyan neon band.
+///   That's the 0.03-roughness mirror; SceneKit's own GGX lobe stays ≥ 0.14,
+///   because a GGX peak grows as 1/α² and at 0.03 the moon became a blinding orb
+/// - **street-lamp streaks**: up to six nearby lamp heads (chosen on the CPU,
+///   `setLamps`) each leave a long vertical reflection streak toward the viewer
+///   on wet asphalt at dusk and night, Vice City style
 /// - micro-normal grain: an analytic-gradient value-noise bump at ~4 cm
 ///   scale tilts the normal slightly near the camera (not in puddles), plus
 ///   matching roughness grain; both fade with screen footprint and by 70 m so
@@ -36,6 +45,13 @@ enum AsphaltSurfaceShader {
     static let puddleScaleKey = "gdaPuddleScale"
     static let lightDirectionKey = "gdaLightDir"
     static let lightColorKey = "gdaLightColor"
+    static let skyZenithKey = "gdaSkyZenith"
+    static let skyHorizonKey = "gdaSkyHorizon"
+    static let skyGroundKey = "gdaSkyGround"
+    static let neonKey = "gdaNeon"
+    static let lampColorKey = "gdaLampColor"
+    static let lampCount = 6
+    static func lampKey(_ i: Int) -> String { "gdaLamp\(i)" }
 
     static let source = """
     #pragma arguments
@@ -43,6 +59,17 @@ enum AsphaltSurfaceShader {
     float gdaPuddleScale;
     float3 gdaLightDir;
     float3 gdaLightColor;
+    float3 gdaSkyZenith;
+    float3 gdaSkyHorizon;
+    float3 gdaSkyGround;
+    float gdaNeon;
+    float3 gdaLampColor;
+    float4 gdaLamp0;
+    float4 gdaLamp1;
+    float4 gdaLamp2;
+    float4 gdaLamp3;
+    float4 gdaLamp4;
+    float4 gdaLamp5;
 
     #pragma body
     float3 gdaWorld = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
@@ -76,11 +103,11 @@ enum AsphaltSurfaceShader {
 
     // Water only lies on (near-)horizontal faces: curb sides and slab edges stay dry.
     float gdaFlat = saturate((dot(normalize(_surface.geometryNormal), gdaUp) - 0.7) * 3.3);
-    float gdaPuddle = smoothstep(0.58, 0.7, gdaN) * gdaWetness * gdaRange * gdaFlat;
-    float gdaDamp = gdaWetness * (0.3 + 0.7 * gdaN) * gdaRange * gdaFlat;
+    float gdaPuddle = smoothstep(0.55, 0.64, gdaN) * saturate(gdaWetness * 1.6) * gdaRange * gdaFlat;
+    float gdaDamp = saturate(gdaWetness * (0.25 + 1.1 * gdaN)) * gdaRange * gdaFlat;
 
-    // Wet surfaces absorb more light.
-    _surface.diffuse.rgb *= mix(1.0, 0.6, saturate(gdaDamp * 0.7 + gdaPuddle));
+    // Wet surfaces absorb more light; standing water over tar is nearly black.
+    _surface.diffuse.rgb *= mix(1.0, 0.55, saturate(gdaDamp)) * mix(1.0, 0.45, gdaPuddle);
 
     // Micro grain close to the camera: value noise with its analytic gradient,
     // used for both a roughness grain and a small normal tilt.
@@ -100,10 +127,11 @@ enum AsphaltSurfaceShader {
     float2 gdaSlope = float2(mix(gdaH10 - gdaH00, gdaH11 - gdaH01, gdaQu.y) * gdaQd.x,
                              mix(gdaH01 - gdaH00, gdaH11 - gdaH10, gdaQu.x) * gdaQd.y);
 
-    float gdaRough = _surface.roughness;
-    gdaRough *= mix(1.0, 0.8 + 0.4 * gdaGrain, gdaDetail);
-    gdaRough = mix(gdaRough, gdaRough * 0.5, gdaDamp);
-    gdaRough = mix(gdaRough, 0.18, gdaPuddle);
+    // Dry 0.85 (with grain), damp 0.35, puddles at the GGX floor (their 0.03
+    // mirror look comes from the analytic reflection below).
+    float gdaRough = max(_surface.roughness, 0.85) * mix(1.0, 0.85 + 0.3 * gdaGrain, gdaDetail);
+    gdaRough = mix(gdaRough, 0.35, saturate(gdaDamp * 1.3));
+    gdaRough = mix(gdaRough, 0.14, gdaPuddle);
 
     // Grazing-angle sheen (Schlick weight on N·V).
     float gdaNdotV = saturate(dot(normalize(_surface.normal), normalize(_surface.view)));
@@ -139,6 +167,43 @@ enum AsphaltSurfaceShader {
     float gdaLightAbove = saturate(dot(gdaL, gdaUp) * 8.0);
     float gdaStreakFresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
     _surface.emission.rgb += gdaLightColor * (gdaStreak * gdaStreakFresnel * gdaWetMask * gdaLightAbove);
+
+    // Mirror reflection of the sky (puddles sharp, damp patches dimmer), Schlick-weighted.
+    float3 gdaR = reflect(-gdaV, gdaNormal);
+    float3 gdaRw = normalize((scn_frame.inverseViewTransform * float4(gdaR, 0.0)).xyz);
+    float3 gdaSunW = normalize(gdaLightDir);
+    float gdaElevation = gdaRw.y;
+    float3 gdaSky = mix(gdaSkyHorizon, gdaSkyZenith, smoothstep(0.02, 0.6, gdaElevation));
+    // Skyline silhouettes below a ragged line just above the horizon.
+    float gdaAzimuth = atan2(gdaRw.x, gdaRw.z);
+    float gdaSkyline = 0.03 + 0.09 * fract(sin(floor(gdaAzimuth * 18.0) * 91.7) * 4375.85);
+    gdaSky = mix(gdaSky, gdaSkyGround, smoothstep(gdaSkyline, gdaSkyline - 0.02, gdaElevation));
+    float gdaSunDot = max(dot(gdaRw, gdaSunW), 0.0);
+    gdaSky += gdaLightColor * (pow(gdaSunDot, 900.0) * 9.0 + pow(gdaSunDot, 24.0) * 0.35) * step(0.0, gdaSunW.y);
+    // City neon bouncing off the wet street at night: magenta / cyan banding near the horizon.
+    float3 gdaNeonColor = mix(float3(1.0, 0.18, 0.62), float3(0.15, 0.85, 1.0), 0.5 + 0.5 * sin(gdaAzimuth * 6.0));
+    gdaSky += gdaNeonColor * gdaNeon * exp(-gdaElevation * gdaElevation / 0.006) * 1.4;
+    float gdaF = 0.02 + 0.98 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
+    float gdaMirror = saturate(gdaPuddle + gdaDamp * 0.28) * gdaRange;
+    _surface.emission.rgb += gdaSky * (gdaF * gdaMirror);
+
+    // Street-lamp streaks: long and thin, stretched toward the viewer.
+    float4 gdaLamps[6] = { gdaLamp0, gdaLamp1, gdaLamp2, gdaLamp3, gdaLamp4, gdaLamp5 };
+    float3 gdaLampSum = float3(0.0);
+    for (int gdaK = 0; gdaK < 6; gdaK++) {
+        float4 gdaLamp = gdaLamps[gdaK];
+        if (gdaLamp.w <= 0.0) { continue; }
+        float3 gdaToLamp = gdaLamp.xyz - gdaWorld;
+        float gdaLampDist = length(gdaToLamp);
+        float3 gdaLv = normalize((scn_frame.viewTransform * float4(gdaToLamp / gdaLampDist, 0.0)).xyz);
+        float3 gdaLh = normalize(gdaLv + gdaV);
+        float gdaLUp = max(dot(gdaLh, gdaUp), 0.05);
+        float gdaLT = dot(gdaLh, gdaT) / gdaLUp;
+        float gdaLB = dot(gdaLh, gdaBi) / gdaLUp;
+        float gdaLampStreak = exp(-(gdaLT * gdaLT) / 0.16 - (gdaLB * gdaLB) / 0.0009);
+        gdaLampSum += gdaLampStreak * gdaLamp.w / (1.0 + gdaLampDist * gdaLampDist * 0.0012);
+    }
+    _surface.emission.rgb += gdaLampColor * gdaLampSum * (gdaStreakFresnel * 0.6 + 0.4) * saturate(gdaMirror * 1.4 + gdaDamp * 0.4);
     """
 
     /// Every material carrying the shader (including LOD copies), for `setLight`.
@@ -156,6 +221,15 @@ enum AsphaltSurfaceShader {
         material.setValue(NSNumber(value: puddleScale), forKey: puddleScaleKey)
         material.setValue(NSValue(scnVector3: SCNVector3(SIMD3<Float>(0.3, 0.8, 0.2))), forKey: lightDirectionKey)
         material.setValue(NSValue(scnVector3: SCNVector3(SIMD3<Float>(0, 0, 0))), forKey: lightColorKey)
+        let sky = currentSky()
+        material.setValue(NSValue(scnVector3: SCNVector3(sky.zenith)), forKey: skyZenithKey)
+        material.setValue(NSValue(scnVector3: SCNVector3(sky.horizon)), forKey: skyHorizonKey)
+        material.setValue(NSValue(scnVector3: SCNVector3(sky.ground)), forKey: skyGroundKey)
+        material.setValue(NSNumber(value: sky.neon), forKey: neonKey)
+        material.setValue(NSValue(scnVector3: SCNVector3(SIMD3<Float>(1.0, 0.72, 0.42))), forKey: lampColorKey)
+        for i in 0..<lampCount {
+            material.setValue(NSValue(scnVector4: SCNVector4(SIMD4<Float>(0, -100, 0, 0))), forKey: lampKey(i))
+        }
         // The streak is written to emission; a (black) emission colour makes sure
         // SceneKit's shader includes the emission term.
         if material.emission.contents == nil {
@@ -175,7 +249,8 @@ enum AsphaltSurfaceShader {
         // Only read the keys back from materials we configured (KVC on an
         // unset key isn't guaranteed to be safe).
         guard isApplied(to: source) else { return }
-        for key in [wetnessKey, puddleScaleKey, lightDirectionKey, lightColorKey] {
+        for key in [wetnessKey, puddleScaleKey, lightDirectionKey, lightColorKey, skyZenithKey, skyHorizonKey,
+                    skyGroundKey, neonKey, lampColorKey] + (0..<lampCount).map(lampKey) {
             if let value = source.value(forKey: key) {
                 target.setValue(value, forKey: key)
             }
@@ -201,6 +276,48 @@ enum AsphaltSurfaceShader {
         for material in materials {
             material.setValue(directionValue, forKey: lightDirectionKey)
             material.setValue(colorValue, forKey: lightColorKey)
+        }
+    }
+
+    private static var sky = (zenith: SIMD3<Float>(0.3, 0.45, 0.7), horizon: SIMD3<Float>(0.8, 0.6, 0.45),
+                              ground: SIMD3<Float>(0.08, 0.08, 0.1), neon: Float(0))
+    private static var lamps: [SIMD4<Float>] = []
+
+    private static func currentSky() -> (zenith: SIMD3<Float>, horizon: SIMD3<Float>, ground: SIMD3<Float>, neon: Float) {
+        lock.withLock { sky }
+    }
+
+    /// Sky colours the puddles reflect (linear, scaled to the sky dome's brightness)
+    /// and the night neon strength. Ignored unless something changed noticeably.
+    static func setSky(zenith: SIMD3<Float>, horizon: SIMD3<Float>, ground: SIMD3<Float>, neon: Float) {
+        lock.lock()
+        defer { lock.unlock() }
+        let changed = simd_distance(zenith, sky.zenith) > 0.01 || simd_distance(horizon, sky.horizon) > 0.01
+            || simd_distance(ground, sky.ground) > 0.01 || abs(neon - sky.neon) > 0.01
+        guard changed else { return }
+        sky = (zenith, horizon, ground, neon)
+        let values: [(String, Any)] = [(skyZenithKey, NSValue(scnVector3: SCNVector3(zenith))),
+                                       (skyHorizonKey, NSValue(scnVector3: SCNVector3(horizon))),
+                                       (skyGroundKey, NSValue(scnVector3: SCNVector3(ground))),
+                                       (neonKey, NSNumber(value: neon))]
+        for material in materials {
+            for (key, value) in values { material.setValue(value, forKey: key) }
+        }
+    }
+
+    /// Lamp heads for the reflection streaks: xyz world position, w brightness
+    /// (0 = off). Up to `lampCount`; only pushed when the set changes.
+    static func setLamps(_ heads: [SIMD4<Float>]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard heads != lamps else { return }
+        lamps = heads
+        var values: [NSValue] = []
+        for i in 0..<lampCount {
+            values.append(NSValue(scnVector4: SCNVector4(i < heads.count ? heads[i] : SIMD4<Float>(0, -100, 0, 0))))
+        }
+        for material in materials {
+            for i in 0..<lampCount { material.setValue(values[i], forKey: lampKey(i)) }
         }
     }
 

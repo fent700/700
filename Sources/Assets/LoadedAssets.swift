@@ -90,9 +90,13 @@ final class CityAsset {
     let chunkLODs: [ChunkLOD]
     /// Road graph for traffic, pedestrians and the minimap.
     let roads: RoadNetwork?
+    /// Street-lamp heads (world space), for the wet-road reflection streaks.
+    let lampHeads: [SIMD3<Float>]
 
     init(chunks: [SCNNode], colliders: [SCNNode], heroNodes: [SCNNode], ocean: SCNNode?, water: SCNMaterial?,
-         drawCallEstimate: Int, triangleCount: Int, chunkLODs: [ChunkLOD] = [], roads: RoadNetwork? = nil) {
+         drawCallEstimate: Int, triangleCount: Int, chunkLODs: [ChunkLOD] = [], roads: RoadNetwork? = nil,
+         lampHeads: [SIMD3<Float>] = []) {
+        self.lampHeads = lampHeads
         self.chunkLODs = chunkLODs
         self.roads = roads
         self.chunks = chunks
