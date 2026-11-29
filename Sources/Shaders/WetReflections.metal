@@ -159,3 +159,24 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     float4 reflection = reflectSampler.sample(linear, in.uv);   // premultiplied
     return half4(half3(scene.rgb * (1.0 - reflection.a) + reflection.rgb), half(scene.a));
 }
+
+// Debug views for tools/shader-smoke (not used by the game):
+// R = raw depth, G = world height band (0 at y = 0, 1 at y >= 2 m), B = ground test passed.
+fragment half4 gda_ssr_debug(GdaQuadOut in [[stage_in]],
+                             constant SCNSceneBuffer& scn_frame [[buffer(0)]],
+                             texture2d<float, access::sample> colorSampler [[texture(0)]],
+                             depth2d<float, access::sample> depthSampler [[texture(1)]]) {
+    constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
+    float depth = depthSampler.sample(point, in.uv);
+    float3 view = gda_ssr_view(in.uv, depth, scn_frame.projectionTransform);
+    float3 world = (scn_frame.inverseViewTransform * float4(view, 1.0)).xyz;
+    float ground = (world.y <= 0.06 && world.y > -0.2) ? 1.0 : 0.0;
+    return half4(half(depth), half(saturate(world.y * 0.5)), half(ground), 1.0h);
+}
+
+fragment half4 gda_ssr_show(GdaQuadOut in [[stage_in]],
+                            texture2d<float, access::sample> colorSampler [[texture(0)]],
+                            texture2d<float, access::sample> reflectSampler [[texture(1)]]) {
+    constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
+    return half4(half3(reflectSampler.sample(point, in.uv).rgb), 1.0h);
+}

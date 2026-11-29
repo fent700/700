@@ -192,14 +192,14 @@ func makeScene(lookTowardSun: Bool) -> (SCNScene, SCNNode) {
 let renderer = SCNRenderer(device: device, options: nil)
 let size = CGSize(width: 960, height: 540)
 
-func render(lookTowardSun: Bool) -> CGImage? {
+func render(lookTowardSun: Bool, antialiasing: SCNAntialiasingMode = .multisampling4X) -> CGImage? {
     let (scene, cameraNode) = makeScene(lookTowardSun: lookTowardSun)
     renderer.scene = scene
     renderer.pointOfView = cameraNode
     // A few frames so the environment is prefiltered and shaders are compiled.
     var image: NSImage?
     for frame in 0..<4 {
-        image = renderer.snapshot(atTime: TimeInterval(frame) / 30, with: size, antialiasingMode: .multisampling4X)
+        image = renderer.snapshot(atTime: TimeInterval(frame) / 30, with: size, antialiasingMode: antialiasing)
     }
     return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 }
@@ -315,6 +315,16 @@ if let technique = WetReflections.makeTechnique() {
     renderer.technique = nil
     write(reflected, "smoke-ssr.png")
     let change = compare("SSR vs none", plain, reflected)
+    let plainNoAA = render(lookTowardSun: false, antialiasing: .none)
+    renderer.technique = technique
+    let reflectedNoAA = render(lookTowardSun: false, antialiasing: .none)
+    _ = compare("SSR vs none (no MSAA)", plainNoAA, reflectedNoAA)
+    write(reflectedNoAA, "smoke-ssr-noaa.png")
+    for (aa, label) in [(SCNAntialiasingMode.multisampling4X, "msaa"), (.none, "noaa")] {
+        renderer.technique = WetReflections.makeTechnique(debug: true)
+        write(render(lookTowardSun: false, antialiasing: aa), "smoke-ssr-debug-\(label).png")
+    }
+    renderer.technique = nil
     if change < 0.05 { print("WARNING: the SSR technique changed nothing") }
     if change > 25 { print("ERROR: the SSR technique wrecked the frame (mean \(change) / 255)") }
 } else {
