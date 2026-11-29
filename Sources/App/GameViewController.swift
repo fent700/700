@@ -74,9 +74,7 @@ final class GameViewController: UIViewController {
         gameLoop.onRenderScaleChange = { [weak self] scale in
             DispatchQueue.main.async { self?.applyRenderScale(scale) }
         }
-        gameLoop.onReflectionsChange = { [weak self] enabled in
-            DispatchQueue.main.async { self?.applyReflections(enabled) }
-        }
+
         observeLifecycle()
 
         let hud = session.hud
@@ -169,16 +167,11 @@ final class GameViewController: UIViewController {
         guard let world, let player else { return }
         sceneRenderer.scene = world.scene
         sceneRenderer.pointOfView = player.cameraRig.cameraNode
-        applyReflections(reflectionsEnabled)
-    }
-
-    /// Screen-space reflections in the puddles (dropped in the minimal budget tier).
-    private var reflectionsEnabled = true
-    private func applyReflections(_ enabled: Bool) {
-        reflectionsEnabled = enabled
-        guard let renderer = sceneRenderer as? SCNTechniqueSupport else { return }
-        let technique = enabled ? WetReflections.shared : nil
-        if renderer.technique !== technique { renderer.technique = technique }
+        // Puddle reflections and aerial haze (the budget turns reflections off
+        // through GameWorld.apply; the haze always runs).
+        if let renderer = sceneRenderer as? SCNTechniqueSupport, renderer.technique == nil {
+            renderer.technique = AtmosphereTechnique.shared
+        }
     }
 
     // MARK: - Backends

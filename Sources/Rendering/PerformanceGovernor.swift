@@ -51,7 +51,7 @@ final class PerformanceGovernor: @unchecked Sendable {
         var ambientOcclusion: Float
         /// Light-shaft (god ray) strength, 0 … 1.
         var lightShafts: Float
-        /// Screen-space reflections on the wet roads (WetReflections).
+        /// Screen-space reflections on the wet roads (AtmosphereTechnique).
         var reflections: Bool = true
     }
 

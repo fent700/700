@@ -94,14 +94,14 @@ jobs:
           mkdir -p "$OUT"
           xcrun -sdk macosx metal -c Sources/Shaders/SkyDome.metal -o "$OUT/sky.air"
           xcrun -sdk macosx metal -c Sources/Shaders/DisplayGrade.metal -o "$OUT/grade.air"
-          xcrun -sdk macosx metal -c Sources/Shaders/WetReflections.metal -o "$OUT/ssr.air"
+          xcrun -sdk macosx metal -c Sources/Shaders/AtmosphereTechnique.metal -o "$OUT/ssr.air"
           xcrun -sdk macosx metallib "$OUT/sky.air" "$OUT/grade.air" "$OUT/ssr.air" -o "$OUT/shaders.metallib"
           # SCNTechnique looks its functions up in the default library (next to the binary).
           cp "$OUT/shaders.metallib" "$OUT/default.metallib"
           xcrun -sdk macosx swiftc -O -o "$OUT/shader-smoke" \
             Sources/Shaders/AsphaltSurfaceShader.swift \
             Sources/Shaders/VehicleShaders.swift \
-            Sources/Shaders/WetReflections.swift \
+            Sources/Shaders/AtmosphereTechnique.swift \
             Sources/Rendering/ColorGrading.swift \
             Sources/Rendering/DisplayGradePass.swift \
             Sources/Rendering/LightShaftSource.swift \

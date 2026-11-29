@@ -80,6 +80,8 @@ final class AssetLoader: @unchecked Sendable {
                 assets.warnings.append("Pedestrian not loaded: Models/\(file)")
             }
         }
+        print("[Assets] pedestrians: \(assets.peds.map { "\($0.name) \($0.triangleCount)" }.joined(separator: ", "))"
+              + (assets.peds.count < manifest.pedestrians.count ? " (missing \(manifest.pedestrians.count - assets.peds.count))" : ""))
 
         let vehicleCount = max(manifest.vehicles.count, 1)
         for (index, spec) in manifest.vehicles.enumerated() {

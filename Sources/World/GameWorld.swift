@@ -191,7 +191,16 @@ final class GameWorld {
         let viewport = renderer?.currentViewport.size ?? .zero
         updateLightShafts(camera: camera, viewport: viewport)
         if let technique = (renderer as? SCNTechniqueSupport)?.technique {
-            WetReflections.update(technique, camera: camera, viewport: viewport)
+            var lighting = AtmosphereTechnique.Lighting()
+            lighting.toSun = environment.toSun
+            lighting.sunVisibility = environment.sunVisibility
+            let sun = environment.sunColor
+            lighting.sunColor = SIMD3<Float>(pow(sun.x, 2.2), pow(sun.y, 2.2), pow(sun.z, 2.2))
+            lighting.sunGlow = environment.sunGlow
+            lighting.hazeColor = environment.hazeColor
+            lighting.hazeDensity = environment.hazeDensity
+            lighting.reflections = reflectionsEnabled
+            AtmosphereTechnique.update(technique, camera: camera, viewport: viewport, lighting: lighting)
         }
         if let lens = camera.camera, abs(ambientOcclusion - appliedAmbientOcclusion) > 0.001 {
             appliedAmbientOcclusion = ambientOcclusion
@@ -300,10 +309,14 @@ final class GameWorld {
         AsphaltSurfaceShader.setLamps(lampSelection)
     }
 
+    /// Screen-space puddle reflections (dropped in the minimal tier; haze stays).
+    private var reflectionsEnabled = true
+
     /// Applies a thermal / memory budget from `PerformanceGovernor`.
     func apply(_ budget: PerformanceGovernor.Budget) {
         ambientOcclusion = budget.ambientOcclusion
         lightShaftScale = budget.lightShafts
+        reflectionsEnabled = budget.reflections
         environment.applyShadowBudget(distance: budget.shadowDistance, samples: budget.shadowSamples)
         environment.applyReflectionBudget(resolution: budget.reflectionResolution, cloudOctaves: budget.cloudOctaves)
         lod.setShadowDistance(budget.shadowDistance)

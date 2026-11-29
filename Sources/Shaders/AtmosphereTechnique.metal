@@ -1,16 +1,32 @@
-// Screen-space reflections on the wet streets (SCNTechnique, see WetReflections.swift).
+// Screen-space street reflections and aerial haze (SCNTechnique, see
+// AtmosphereTechnique.swift).
 //
-// Pass 1 (half resolution): for every road pixel, rebuild its world position
-// from the depth buffer, recompute the same puddle / damp mask the asphalt
-// shader uses, and march the mirrored view ray through the depth buffer. Hits
+// Pass 1 (half resolution, gda_ssr_trace): for every road pixel, rebuild its
+// world position from the depth buffer, recompute the asphalt shader's puddle /
+// damp mask, and march the mirrored view ray through the depth buffer. Hits
 // return the scene colour there (characters, cars, kerbs, lamp posts, …),
-// premultiplied by the reflection weight.
-// Pass 2 (full resolution): composites that over the frame (premultiplied over).
+// premultiplied by the reflection weight. Misses keep the asphalt shader's
+// analytic sky / skyline reflection.
+// Pass 2 (full resolution, gda_ssr_composite): lays the reflections over the
+// frame, then applies height-dependent aerial haze: exponential extinction
+// integrated along each view ray (denser near the ground), in-scattered sky
+// colour plus a forward-scattering sun glow.
 //
-// Misses keep the asphalt shader's analytic sky / skyline reflection.
+// SceneKit leaves scn_frame empty in DRAW_QUAD passes; the camera and lighting
+// arrive as technique symbols, packed by field name into GdaFrame (buffer 0).
 #include <metal_stdlib>
 using namespace metal;
 #include <SceneKit/scn_metal>
+
+struct GdaFrame {
+    float4x4 gdaView;          // world -> view
+    float4x4 gdaInverseView;   // view -> world (camera transform)
+    float4 gdaLens;            // P00, P11, zNear, zFar
+    float4 gdaSun;             // direction toward the sun, visibility
+    float4 gdaSunColor;        // linear rgb, glow strength
+    float4 gdaHaze;            // linear in-scatter rgb, extinction per metre at the ground
+    float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on
+};
 
 struct GdaQuadIn {
     float4 position [[attribute(SCNVertexSemanticPosition)]];
@@ -44,9 +60,6 @@ static float gda_ssr_noise(float2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// SceneKit doesn't fill scn_frame in DRAW_QUAD technique passes, so the camera
-// comes in as technique values (WetReflections.update, every frame):
-// gdaView / gdaInverseView (world <-> view) and gdaLens = (P00, P11, zNear, zFar).
 // The depth buffer is reversed (near 1, far / sky 0).
 static float gda_ssr_linear(float depth, float4 lens) {
     float n = lens.z, f = lens.w;
@@ -65,11 +78,13 @@ static float2 gda_ssr_project(float3 p, float4 lens) {
 }
 
 fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
-                             constant float4x4& gdaView [[buffer(1)]],
-                             constant float4x4& gdaInverseView [[buffer(2)]],
-                             constant float4& gdaLens [[buffer(3)]],
+                             constant GdaFrame& frame [[buffer(0)]],
                              texture2d<float, access::sample> colorSampler [[texture(0)]],
                              depth2d<float, access::sample> depthSampler [[texture(1)]]) {
+    if (frame.gdaParams.x < 0.5) { return half4(0.0); }
+    const float4x4 gdaView = frame.gdaView;
+    const float4x4 gdaInverseView = frame.gdaInverseView;
+    const float4 gdaLens = frame.gdaLens;
     constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
     constexpr sampler linear(coord::normalized, filter::linear, address::clamp_to_edge);
 
@@ -155,40 +170,61 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
 }
 
 fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
+                                 constant GdaFrame& frame [[buffer(0)]],
                                  texture2d<float, access::sample> colorSampler [[texture(0)]],
-                                 texture2d<float, access::sample> reflectSampler [[texture(1)]]) {
+                                 depth2d<float, access::sample> depthSampler [[texture(1)]],
+                                 texture2d<float, access::sample> reflectSampler [[texture(2)]]) {
     constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
     constexpr sampler linear(coord::normalized, filter::linear, address::clamp_to_edge);
     float4 scene = colorSampler.sample(point, in.uv);
-    float4 reflection = reflectSampler.sample(linear, in.uv);   // premultiplied
-    return half4(half3(scene.rgb * (1.0 - reflection.a) + reflection.rgb), half(scene.a));
+    float3 color = scene.rgb;
+    if (frame.gdaParams.x > 0.5) {
+        float4 reflection = reflectSampler.sample(linear, in.uv);   // premultiplied
+        color = color * (1.0 - reflection.a) + reflection.rgb;
+    }
+
+    float depth = depthSampler.sample(point, in.uv);
+    if (frame.gdaParams.z > 0.5 && depth > 0.0 && depth < 1.0 && frame.gdaLens.x > 0.0) {
+        float3 view = gda_ssr_view(in.uv, depth, frame.gdaLens);
+        float3 world = (frame.gdaInverseView * float4(view, 1.0)).xyz;
+        float3 eye = frame.gdaInverseView[3].xyz;
+        float distance = length(view);
+        float3 direction = (world - eye) / max(distance, 1e-3);
+
+        // Extinction ρ(h) = ρ0·e^(−k·h), integrated from the eye to the point.
+        float k = frame.gdaParams.y;
+        float rise = k * (world.y - eye.y);
+        float layer = abs(rise) > 1e-3 ? (1.0 - exp(-rise)) / rise : 1.0;
+        float depthOptical = frame.gdaHaze.w * distance * exp(-k * max(eye.y, 0.0)) * layer;
+        float transmittance = exp(-depthOptical);
+
+        // In-scattering: sky light, plus forward (Mie-like) scattering toward the sun.
+        float cosSun = saturate(dot(direction, frame.gdaSun.xyz));
+        float glow = frame.gdaSunColor.w * frame.gdaSun.w * (pow(cosSun, 12.0) * 1.4 + pow(cosSun, 3.0) * 0.3);
+        float3 inscatter = frame.gdaHaze.rgb + frame.gdaSunColor.rgb * glow;
+        color = color * transmittance + inscatter * (1.0 - transmittance);
+    }
+    return half4(half3(color), half(scene.a));
 }
 
 // Debug view for tools/shader-smoke (not used by the game). Top quarter: the
 // camera values arrived (R = P00 / 4, G = zNear * 10, B = camera height / 4).
-// Below: R = raw depth, G = ground mask with the finite-far depth model,
-// B = ground mask assuming infinite-far reversed depth.
+// Below: R = raw depth, G = ground mask (|y| < 8 cm), B = haze transmittance.
 fragment half4 gda_ssr_debug(GdaQuadOut in [[stage_in]],
-                             constant float4x4& gdaView [[buffer(1)]],
-                             constant float4x4& gdaInverseView [[buffer(2)]],
-                             constant float4& gdaLens [[buffer(3)]],
+                             constant GdaFrame& frame [[buffer(0)]],
                              texture2d<float, access::sample> colorSampler [[texture(0)]],
                              depth2d<float, access::sample> depthSampler [[texture(1)]]) {
     constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
     if (in.uv.y < 0.25) {
-        return half4(half(saturate(gdaLens.x / 4.0)), half(saturate(gdaLens.z * 10.0)),
-                     half(saturate(gdaInverseView[3][1] / 4.0)), 1.0h);
+        return half4(half(saturate(frame.gdaLens.x / 4.0)), half(saturate(frame.gdaLens.z * 10.0)),
+                     half(saturate(frame.gdaInverseView[3][1] / 4.0)), 1.0h);
     }
     float depth = depthSampler.sample(point, in.uv);
-    float3 view = gda_ssr_view(in.uv, depth, gdaLens);
-    float3 world = (gdaInverseView * float4(view, 1.0)).xyz;
-    float zInf = -gdaLens.z / max(depth, 1e-6);
-    float2 ndc = float2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    float3 viewInf = float3(-zInf * ndc.x / gdaLens.x, -zInf * ndc.y / gdaLens.y, zInf);
-    float3 worldInf = (gdaInverseView * float4(viewInf, 1.0)).xyz;
-    float groundFinite = abs(world.y) < 0.08 ? 1.0 : 0.0;
-    float groundInfinite = abs(worldInf.y) < 0.08 ? 1.0 : 0.0;
-    return half4(half(depth), half(groundFinite), half(groundInfinite), 1.0h);
+    float3 view = gda_ssr_view(in.uv, depth, frame.gdaLens);
+    float3 world = (frame.gdaInverseView * float4(view, 1.0)).xyz;
+    float ground = abs(world.y) < 0.08 ? 1.0 : 0.0;
+    float transmittance = exp(-frame.gdaHaze.w * length(view));
+    return half4(half(depth), half(ground), half(depth > 0.0 ? transmittance : 0.0), 1.0h);
 }
 
 fragment half4 gda_ssr_show(GdaQuadOut in [[stage_in]],

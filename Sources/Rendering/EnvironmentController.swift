@@ -53,6 +53,11 @@ final class EnvironmentController {
     private(set) var toSun = SIMD3<Float>(0, 1, 0)
     private(set) var sunVisibility: Float = 1
     private(set) var sunColor = SIMD3<Float>(1, 0.8, 0.6)
+    /// Aerial haze for `AtmosphereTechnique`: linear in-scatter colour, extinction
+    /// per metre at the ground, and the sun glow strength.
+    private(set) var hazeColor = SIMD3<Float>(0.6, 0.62, 0.66)
+    private(set) var hazeDensity: Float = 0.0022
+    private(set) var sunGlow: Float = 0.6
 
     // Last values pushed to SceneKit (colours are rebuilt only when these move).
     private var appliedKey = SIMD4<Float>(repeating: -1)
@@ -217,6 +222,12 @@ final class EnvironmentController {
             appliedFog = haze
             scene.fogColor = ProceduralTextures.color(haze)
         }
+        // Aerial haze (AtmosphereTechnique): humid Miami air, thickest around golden
+        // hour; at night a dim violet glow of city light instead of sky.
+        let linearHaze = SIMD3<Float>(pow(haze.x, 2.2), pow(haze.y, 2.2), pow(haze.z, 2.2))
+        hazeColor = linearHaze * (1 - 0.55 * darkness) + SIMD3<Float>(0.035, 0.02, 0.05) * darkness
+        hazeDensity = 0.0019 + 0.0018 * humid + 0.0004 * darkness
+        sunGlow = (0.45 + 0.7 * humid) * (1 - darkness)
         // Brighter, higher-contrast reflections on paint, chrome and glass.
         scene.lightingEnvironment.intensity = CGFloat(palette.iblIntensity * 1.3)
     }

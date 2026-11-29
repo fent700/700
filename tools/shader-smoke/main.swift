@@ -307,62 +307,60 @@ func compare(_ label: String, _ reference: CGImage?, _ candidate: CGImage?) -> D
 let plain = render(lookTowardSun: false)
 let towardSun = render(lookTowardSun: true)
 
-// Wet-road screen-space reflections: the SCNTechnique the game puts on its renderer
-// (functions from default.metallib next to this binary). The camera reaches the
-// shader as technique values; check which binding SceneKit honours.
-func renderSSR(_ technique: SCNTechnique, binding: WetReflections.Binding) -> CGImage? {
-    let (scene, cameraNode) = makeScene(lookTowardSun: false)
+// Puddle reflections and aerial haze: the SCNTechnique the game puts on its
+// renderer (functions from default.metallib next to this binary), with the
+// camera and lighting handed over as technique symbols.
+func renderTechnique(_ technique: SCNTechnique, lighting: AtmosphereTechnique.Lighting,
+                     lookTowardSun: Bool = false) -> CGImage? {
+    let (scene, cameraNode) = makeScene(lookTowardSun: lookTowardSun)
     renderer.scene = scene
     renderer.pointOfView = cameraNode
     renderer.technique = technique
     var image: NSImage?
     for frame in 0..<4 {
-        WetReflections.update(technique, camera: cameraNode, viewport: size, binding: binding)
+        AtmosphereTechnique.update(technique, camera: cameraNode, viewport: size, lighting: lighting)
         image = renderer.snapshot(atTime: TimeInterval(frame) / 30, with: size, antialiasingMode: .multisampling4X)
     }
     renderer.technique = nil
     return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 }
-var workingBinding: WetReflections.Binding?
-for binding in WetReflections.Binding.allCases {
-    guard let debugTechnique = WetReflections.makeTechnique(debug: true, binding: binding) else {
-        print("WARNING: SceneKit rejected the SSR debug technique (\(binding.rawValue))")
-        continue
-    }
-    print("SSR binding \(binding.rawValue) starts at \(Date().timeIntervalSince1970)")
-    let image = renderSSR(debugTechnique, binding: binding)
-    write(image, "smoke-ssr-debug-\(binding.rawValue).png")
-    if let image {
-        let px = rgba(image)
-        var top = SIMD3<Double>(repeating: 0), ground = SIMD2<Double>(repeating: 0), count = 0, groundCount = 0
-        for y in 0..<image.height {
-            for x in stride(from: 0, to: image.width, by: 4) {
-                let i = (y * image.width + x) * 4
-                if y < image.height / 4 - 4 {
-                    top += SIMD3<Double>(Double(px[i]), Double(px[i + 1]), Double(px[i + 2])); count += 1
-                } else if y > image.height * 3 / 4 {
-                    ground += SIMD2<Double>(Double(px[i + 1]), Double(px[i + 2])); groundCount += 1
-                }
+var smokeLighting = AtmosphereTechnique.Lighting()
+smokeLighting.toSun = simd_normalize(SIMD3<Float>(0.3, 0.12, -1))
+smokeLighting.sunColor = SIMD3<Float>(1.0, 0.62, 0.32)
+smokeLighting.hazeColor = SIMD3<Float>(0.62, 0.5, 0.45)
+smokeLighting.hazeDensity = 0.012          // exaggerated: the smoke scene is only ~60 m deep
+if let debugTechnique = AtmosphereTechnique.makeTechnique(debug: true), let image = renderTechnique(debugTechnique, lighting: smokeLighting) {
+    write(image, "smoke-atmosphere-debug.png")
+    let px = rgba(image)
+    var top = SIMD3<Double>(repeating: 0), ground = 0.0, count = 0, groundCount = 0
+    for y in 0..<image.height {
+        for x in stride(from: 0, to: image.width, by: 4) {
+            let i = (y * image.width + x) * 4
+            if y < image.height / 4 - 4 {
+                top += SIMD3<Double>(Double(px[i]), Double(px[i + 1]), Double(px[i + 2])); count += 1
+            } else if y > image.height * 3 / 4 {
+                ground += Double(px[i + 1]); groundCount += 1
             }
         }
-        top /= Double(max(count, 1)); ground /= Double(max(groundCount, 1))
-        print(String(format: "SSR binding %@: camera values RGB %.0f/%.0f/%.0f, near-ground mask finite %.0f infinite %.0f",
-                     binding.rawValue, top.x, top.y, top.z, ground.x, ground.y))
-        if workingBinding == nil && top.x > 20 { workingBinding = binding }
     }
-}
-if let binding = workingBinding {
-    print("SSR binding that works: \(binding.rawValue)\(binding == WetReflections.binding ? "" : " (the game uses \(WetReflections.binding.rawValue)!)")")
-    if binding != WetReflections.binding { print("ERROR: WetReflections.binding must be .\(binding.rawValue)") }
-    if let technique = WetReflections.makeTechnique(binding: binding) {
-        let reflected = renderSSR(technique, binding: binding)
-        write(reflected, "smoke-ssr.png")
-        let change = compare("SSR vs none", plain, reflected)
-        if change < 0.05 { print("WARNING: the SSR technique changed nothing") }
-        if change > 25 { print("ERROR: the SSR technique wrecked the frame (mean \(change) / 255)") }
-    }
+    top /= Double(max(count, 1)); ground /= Double(max(groundCount, 1))
+    print(String(format: "Technique symbols: camera values RGB %.0f/%.0f/%.0f, near-ground mask %.0f", top.x, top.y, top.z, ground))
+    if top.x < 20 { print("ERROR: the technique symbols never reached the Metal struct") }
+    if ground < 60 { print("ERROR: depth -> world reconstruction misses the ground plane") }
 } else {
-    print("ERROR: no technique binding delivered the camera to the SSR shader")
+    print("ERROR: SceneKit rejected the atmosphere technique")
+}
+if let technique = AtmosphereTechnique.makeTechnique() {
+    var reflectionsOnly = smokeLighting; reflectionsOnly.haze = false
+    let reflected = renderTechnique(technique, lighting: reflectionsOnly)
+    write(reflected, "smoke-ssr.png")
+    let change = compare("SSR vs none", plain, reflected)
+    if change < 0.05 { print("WARNING: the reflections changed nothing") }
+    if change > 25 { print("ERROR: the reflections wrecked the frame (mean \(change) / 255)") }
+    var hazeOnly = smokeLighting; hazeOnly.reflections = false
+    let hazed = renderTechnique(technique, lighting: hazeOnly, lookTowardSun: true)
+    write(hazed, "smoke-haze-toward-sun.png")
+    _ = compare("haze vs none (toward sun)", towardSun, hazed)
 }
 
 let filmic = ColorGrading.filmic()
