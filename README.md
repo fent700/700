@@ -89,7 +89,7 @@ What the loader does with them (all at runtime, so you can swap files freely):
   - Ocean Drive, boardwalk, beach and ocean on the east edge.
   - An industrial container yard on the west.
   - Palm boulevards to the north and south.
-  - Every street gets a planter strip along the curb (palms in tree pits, shrub beds between them, street lamps on the corners), a dashed centre line and zebra crossings.
+  - Every street gets a planter strip along the curb (shrub beds, street lamps on the corners), a dashed centre line and zebra crossings. The generated flat-frond palms are gone. Only the modelled palms remain, in the plaza, the parks and on the beach.
   - **Vegetation only grows where it's allowed (`VegetationZones`):** park lawns, planter beds, tree pits, the plaza's tree grates, the boulevard verges, and sand (palms only). Roads, zebras, the pedestrian walking lanes and the corner landings are exclusions. Any palm or shrub whose footprint isn't fully inside an allowed parcel is dropped; Debug builds print how many.
   - **Shrubs** (the old sphere / blob generator is gone):
     - **Street planters:** grass and shrub tufts from `bush_tufts.usdz`, plus procedural leaf-card clusters.
@@ -210,8 +210,10 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - **Lighting rig:** besides the sun, there's a cool directional sky fill from the side away from the sun (no shadows) and a warm ground bounce. Exposure tracks the sky.
   - **Humid haze:** it's exponential and takes the horizon colour. Around golden hour it starts nearer, thickens and warms toward the sun, so the far city fades into a humid glow.
   - **Character sheen:** imported character materials with untextured roughness are capped at 0.48 (hair 0.4, eyes 0.1), so skin, hair and clothes pick up the sky and street lights instead of rendering matte.
-- **Reflections (IBL):** SceneKit has no reflection probes. Instead, the image-based lighting map that cars, glass and puddles reflect is regenerated every quarter game-hour on a background queue at 512 px, at 1.3× intensity.
-    - **Contents:** a high-contrast mix of a hot sunset band at the horizon, five bright overhead "softbox" spots, and a magenta/cyan neon bounce band that comes up at night. It also has a procedural Miami skyline: sunlit faces when the sun is behind you, warm windows at night.
+- **Reflections (IBL):** SceneKit has no reflection probes. Instead, the image-based lighting map that cars, glass and puddles reflect is made on a background queue at 512 px, at 1.3× intensity.
+    - **When it's rebuilt:** applying a new map makes SceneKit re-filter it on the render thread, about 0.5 s on an iPhone 17. That used to happen every quarter game-hour, a hitch every 30 s.
+    - Now it's rebuilt only when the sky's colours and sun have really drifted, at most every 150 s (at once after a big jump such as a clock change). In between, its intensity follows the time of day.
+    - **Contents:** a high-contrast mix of a hot sunset band at the horizon, five bright overhead "softbox" spots, and a faint warm city-light band at night. It also has a procedural Miami skyline: sunlit faces when the sun is behind you, warm windows at night.
     - It drops to 256 or 128 px when the phone is hot.
   - **Reflective windows (`WindowShader`):** on the facades and curtain walls, the glossy window texels become coated mirror glass (metalness 0.88, roughness 0.05), with Fresnel. Facades reflect the sky and street glow; walls stay plaster.
   - **Shadows:** sun shadows are stronger, up to 88 % opacity, with the fill lights dimmed by day. Screen-space ambient occlusion adds contact shadows under cars, kerbs and planters, and switches off when the phone is hot.
@@ -284,17 +286,27 @@ Top right, GTA-style: a rounded square that rotates with the camera (heading-up)
 
 ## iPhone 17 thermal and memory budget
 
-`Sources/Rendering/PerformanceGovernor.swift` samples `ProcessInfo.processInfo.thermalState` (and its change notification), Low Power Mode, the memory footprint and the measured frame rate about once a second, and picks a tier:
+`Sources/Rendering/PerformanceGovernor.swift` checks these about once a second and picks a tier:
+
+- `ProcessInfo.processInfo.thermalState` (and its change notification)
+- Low Power Mode
+- how much memory the OS will still give the game (`os_proc_available_memory`, not a fixed footprint cap)
+- GPU time per frame (from the MetalFX frame's command buffer)
+- the measured frame rate
 
 | Tier | When | Shadows | SSAO / shafts | Clouds / IBL | Traffic | Pedestrians | Render scale | LOD distances |
 |---|---|---|---|---|---|---|---|---|
-| full | nominal / fair | 80 m | on / 100 % | 5 octaves / 512 px | 10 | 18 | 80 % | 55 / 130 m |
-| reduced | `.serious`, Low Power Mode, > 1.0 GB, memory warning, or sustained < 28 FPS | 45 m | off / 70 % | 3 / 256 px | 8 | 10 | 72 % | 44 / 104 m |
-| minimal | `.critical`, > 1.15 GB, or still dropping frames | 25 m, half the shadow samples | off / off (and no puddle SSR) | 2 / 128 px | 8 | 6 | 67 % | 36 / 85 m |
+| high | GPU < 22 ms per frame for 20 s, ≥ 1.2 GB headroom, nominal temperature | 110 m, 4096² | on / 100 % | 5 octaves / 512 px | 14 | 26 | 92 % | 72 / 169 m |
+| full (start) | default | 80 m, 2048² | on / 100 % | 5 / 512 px | 12 | 20 | 80 % | 55 / 130 m |
+| reduced | `.serious`, Low Power Mode, < 700 MB headroom, a memory warning, or frame drops / GPU > 30.5 ms | 45 m | off / 70 % | 3 / 256 px | 8 | 12 | 72 % | 44 / 104 m |
+| minimal | `.critical`, < 350 MB headroom, or still dropping frames | 25 m, 1024², half the shadow samples | off / off (and no puddle SSR) | 2 / 128 px | 8 | 6 | 67 % | 36 / 85 m |
 
-The memory limits are set for a 1.2 GB footprint budget. Embedded model textures are repacked offline (`tools/repack_usdz.py`): 512 px colour and 256 px normal / roughness / metal maps on cars, vegetation and props, 256 px on weapons, about 134 MB decoded in all (was about 450 MB). The screenshot tour logs a census of geometry and texture memory per node family and the Metal device's allocated size.
+**Memory:** the game may use well over 1 GB when that buys quality. The fixed 1.15 GB cap kept the phone in `minimal` for whole sessions, because on device the footprint counts GPU memory and sat at 1.24–1.37 GB. Textures are now full quality:
 
-Stepping down is immediate; stepping back up waits for 20 s of good conditions so it doesn't bounce. The HUD shows the thermal state, the tier and the live car and pedestrian counts.
+- Model textures are the original 1024 px maps (cars, Lucia, police, palms, trees, weapons, landmarks).
+- The ground and wall PBR maps load as RGBA8 with GPU mips instead of ETC2 (`RenderSettings.fullQualitySurfaceMaps`).
+
+Stepping down is immediate. Climbing back waits for 15 s of good conditions. A tier lost to frame drops is retried after 30 s, then 60, 120 and 240 s, so it doesn't bounce. The HUD shows the thermal state, the tier, GPU ms, the memory headroom and the live car and pedestrian counts.
 
 Memory measures:
 
@@ -326,10 +338,36 @@ SceneKit doesn't document which direction positive engine force or steering angl
 
 ## What you'll see
 
-A golden-hour Miami-style city: a low sun with strong shadows and light shafts through the palms, a humid haze, a scattering sky with backlit clouds, rain-slick streets that mirror the sky and street lamps, solid clear-coated cars with tinted glass, reflective windows, and bloom on the neon and street lamps. You play as Lucia. The clock keeps running into sunset, night and the next morning. You start on the palm-ringed plaza next to the fountain, which still holds the Metal-shaded test cube. Traffic drives around the grid, pedestrians walk the sidewalks, and four drivable cars are parked at the curb either side. Walk to any of them and tap Enter.
+A golden-hour Miami-style city: a low sun with strong shadows and light shafts through the palms, a humid haze, a scattering sky with backlit clouds, rain-slick streets that mirror the sky and street lamps, solid clear-coated cars with tinted glass, reflective windows, and bloom on the neon and street lamps. You play as Lucia. The clock keeps running into sunset, night and the next morning. You start on the palm-ringed plaza next to the fountain. Traffic drives around the grid, pedestrians walk the sidewalks, and four drivable cars are parked at the curb either side. Walk to any of them and tap Enter.
 
 ## Notes
 
 - Swift 5 language mode is set in `project.yml` so newer Xcode versions don't turn Swift 6 concurrency checks into build errors.
 - `RenderSettings.hdrAndBloom` turns the HDR/bloom camera off if an older device struggles.
 - Apple has soft-deprecated SceneKit as of iOS 26. It still works but gets no new features, and Apple points new 3D work toward RealityKit.
+
+## Night lighting, vehicle lamps, yard
+
+- **Vehicle lamps:** car models rarely ship usable lamp materials, so at load `VehicleLamps` casts rays at each model's nose and tail at lamp height. It places head lenses (warm white) and tail lenses (red) on the bodywork where the rays land. Every drivable, police and traffic car has them. They glow through `NightLights`.
+- **Real light after dark (`NightLightRig`):**
+  - A spot light for the headlights of the car you drive.
+  - Three warm omni lights in the street lamps nearest you. The yard's floodlight masts throw further.
+  - They're moved and faded, never switched on or off: changing the light set recompiles every lit material.
+  - They only light the ground, cars and people (`LightCategory.nightLit`), so building shaders don't carry them.
+  - By day their intensity is zero.
+- **Container yard:**
+  - 20 ft containers with corrugated sides, corner posts, top rails and door lock bars.
+  - Warehouses with portal frames, a parapet, roller doors and door lamps.
+  - Four 14 m floodlight masts.
+- **Look:**
+  - Ambient and sky fill are neutral to slightly cool instead of violet.
+  - The neon bounce in wet roads and in the reflection map is much weaker.
+  - Lamp reflections on wet asphalt are softer, shorter glows on the wet patches, not bright poles.
+- **Cars:**
+  - A lower centre of mass and an arcade anti-roll torque past ~9° of roll. Cars slide and spin instead of tumbling.
+  - Flip recovery after 1.5 s.
+- **Camera:** Lucia fades out when a wall pins the camera against her head.
+- **Wanted:**
+  - Firing on police gives 3 stars, then one more per 8 s of it, not per bullet.
+  - Killings add a star at most every 5 s.
+  - Pursuit cruisers have 40 % more power and a higher top speed. When one falls 110 m behind a fast car, out of sight, it re-enters the chase from a junction near you.
