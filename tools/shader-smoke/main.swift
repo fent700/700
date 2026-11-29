@@ -329,6 +329,7 @@ for binding in WetReflections.Binding.allCases {
         print("WARNING: SceneKit rejected the SSR debug technique (\(binding.rawValue))")
         continue
     }
+    print("SSR binding \(binding.rawValue) starts at \(Date().timeIntervalSince1970)")
     let image = renderSSR(debugTechnique, binding: binding)
     write(image, "smoke-ssr-debug-\(binding.rawValue).png")
     if let image {

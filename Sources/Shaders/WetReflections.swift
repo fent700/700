@@ -13,6 +13,10 @@ enum WetReflections {
     enum Binding: String, CaseIterable {
         /// Declared technique symbols (mat4 / vec4), set as NSValues.
         case symbols
+        /// Declared symbols, values as raw bytes (Metal buffer contents).
+        case symbolsData
+        /// Declared symbols, raw bytes set through key-value coding.
+        case kvc
         /// Undeclared; raw bytes set under the argument names.
         case raw
     }
@@ -32,7 +36,7 @@ enum WetReflections {
                 "gdaReflect": ["type": "color", "format": "rgba16f", "scaleFactor": 0.5] as [String: Any],
             ],
         ]
-        if binding == .symbols {
+        if binding != .raw {
             for name in ["gdaView", "gdaInverseView", "gdaLens"] { traceInputs[name] = name }
             definition["symbols"] = [
                 "gdaView": ["type": "mat4"],
@@ -79,10 +83,14 @@ enum WetReflections {
             technique.setObject(NSValue(scnMatrix4: SCNMatrix4(view)), forKeyedSubscript: "gdaView" as NSString)
             technique.setObject(NSValue(scnMatrix4: SCNMatrix4(inverseView)), forKeyedSubscript: "gdaInverseView" as NSString)
             technique.setObject(NSValue(scnVector4: SCNVector4(lensValues)), forKeyedSubscript: "gdaLens" as NSString)
-        case .raw:
+        case .raw, .symbolsData:
             technique.setObject(bytes(view), forKeyedSubscript: "gdaView" as NSString)
             technique.setObject(bytes(inverseView), forKeyedSubscript: "gdaInverseView" as NSString)
             technique.setObject(bytes(lensValues), forKeyedSubscript: "gdaLens" as NSString)
+        case .kvc:
+            technique.setValue(bytes(view), forKey: "gdaView")
+            technique.setValue(bytes(inverseView), forKey: "gdaInverseView")
+            technique.setValue(bytes(lensValues), forKey: "gdaLens")
         }
     }
 
