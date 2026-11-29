@@ -945,12 +945,14 @@ final class CityGridBuilder {
         let thickness = props.manholeCovers.map { footprint(of: $0, scale: 1).y }.max() ?? 0.02
         var k = 0
         for line in roadLines where abs(line) <= cityEdge + spec.roadWidth {
-            for block in -spec.gridRadius...spec.gridRadius where (block + k) % 2 == 0 {
+            for block in -spec.gridRadius...spec.gridRadius where abs(block + k) % 2 == 0 {
                 let along = Float(block) * pitch + 6.5
                 for alongX in [false, true] {
                     let position = alongX ? SIMD3<Float>(along, -thickness * 0.55, line)
                                           : SIMD3<Float>(line, -thickness * 0.55, along)
-                    let cover = props.manholeCovers[(k + block + (alongX ? 1 : 0)) % props.manholeCovers.count]
+                    let count = props.manholeCovers.count
+                    let pick = ((k + block + (alongX ? 1 : 0)) % count + count) % count     // block can be negative
+                    let cover = props.manholeCovers[pick]
                     placeStatic(cover, at: position, yaw: Float.random(in: 0..<6.28, using: &rng))
                 }
             }

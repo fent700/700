@@ -91,7 +91,43 @@ def main():
     launch.wait(timeout=20)
     log.close()
     print(f"{len(shots)} screenshots")
+    if not shots or launch.returncode not in (0, None):
+        dump_diagnostics(args)
     return 0 if shots else 1
+
+
+def dump_diagnostics(args):
+    """Why did it stop? The app's own output, its unified log and any crash report."""
+    print("---- app.log (tail) ----")
+    try:
+        with open(os.path.join(args.out, "app.log"), errors="replace") as f:
+            print("".join(f.readlines()[-120:]))
+    except OSError:
+        pass
+    print("---- simulator unified log (GrandDylanAutoVI, last 6 min) ----")
+    process = args.bundle.split(".")[-1]
+    shown = subprocess.run(["xcrun", "simctl", "spawn", args.udid, "log", "show", "--last", "6m", "--style", "compact",
+                            "--predicate", f'process == "{process}"'], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True).stdout.splitlines()
+    interesting = [l for l in shown if any(k in l.lower() for k in ("error", "fault", "fatal", "crash", "assert",
+                                                                   "exception", "[assets]", "[tour]", "terminat"))]
+    print("\n".join((interesting or shown)[-150:]))
+    print("---- crash reports ----")
+    reports = os.path.expanduser("~/Library/Logs/DiagnosticReports")
+    for name in sorted(os.listdir(reports) if os.path.isdir(reports) else []):
+        if process in name:
+            path = os.path.join(reports, name)
+            print(f"== {name}")
+            with open(path, errors="replace") as f:
+                text = f.read()
+            # .ips: a JSON header line, then the JSON body; print the useful part.
+            for key in ("\"exception\"", "\"termination\"", "\"asi\"", "crashed", "\"faultingThread\""):
+                i = text.find(key)
+                if i >= 0:
+                    print(text[i:i + 700])
+            frames = text.find("\"frames\"")
+            if frames >= 0:
+                print(text[frames:frames + 3500])
 
 
 if __name__ == "__main__":

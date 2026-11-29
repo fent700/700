@@ -70,7 +70,8 @@ jobs:
               for d in devices:
                   if not d["name"].startswith("iPhone"):
                       continue
-                  score = (runtime, "17" in d["name"] and "Pro" not in d["name"] and "Air" not in d["name"], d["name"])
+                  name = d["name"]
+                  score = (name == "iPhone 17", name.startswith("iPhone 17"), runtime, name)
                   if best is None or score > best[0]:
                       best = (score, d["udid"], d["name"], runtime)
           print(best[1]); print(best[2], best[3], file=sys.stderr)
