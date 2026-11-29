@@ -1,10 +1,14 @@
 import Foundation
 import Metal
+#if canImport(MetalFX)
 import MetalFX
+#endif
 import MetalKit
 import QuartzCore
 import SceneKit
 import UIKit
+
+#if canImport(MetalFX)
 
 /// Renders the SceneKit scene at a reduced internal resolution and upscales it
 /// to the display with MetalFX spatial scaling.
@@ -357,3 +361,25 @@ private final class FrameProbe: @unchecked Sendable {
         }
     }
 }
+
+#else
+
+/// The iOS Simulator SDK has no MetalFX: this stub's init always fails, so the
+/// game uses its scaled `SCNView` path there (same API as the real backend).
+final class MetalFXRenderBackend: NSObject {
+    let view = MTKView()
+    let renderer = SCNRenderer(device: nil, options: nil)
+    private(set) var renderScale: Float = 1
+    var onFailure: ((String) -> Void)?
+    var onStatusChange: ((String) -> Void)?
+    var physicsHeartbeat: (() -> Int)?
+    var statusText: String { "MetalFX unavailable" }
+
+    init?(renderScale: Float, antialiasing: SCNAntialiasingMode) {
+        return nil
+    }
+
+    func setRenderScale(_ scale: Float) {}
+}
+
+#endif
