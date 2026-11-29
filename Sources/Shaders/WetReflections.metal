@@ -45,10 +45,13 @@ static float gda_ssr_noise(float2 p) {
 }
 
 // View-space position from a depth sample, straight from the perspective
-// projection's terms (works for standard, reversed and infinite-far depth).
+// projection's terms. SceneKit's depth buffer is reversed (near 1, far / sky 0)
+// while scn_frame.projectionTransform is the conventional matrix (P[3][2] < 0):
+// a reversed depth d equals 1 - the conventional one.
 static float3 gda_ssr_view(float2 uv, float depth, float4x4 P) {
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float z = -P[3][2] / (depth + P[2][2]);
+    float d = P[3][2] < 0.0 ? 1.0 - depth : depth;
+    float z = -P[3][2] / (d + P[2][2]);
     float x = -z * (ndc.x + P[2][0]) / P[0][0];
     float y = -z * (ndc.y + P[2][1]) / P[1][1];
     return float3(x, y, z);

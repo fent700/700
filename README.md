@@ -54,6 +54,7 @@ Everything below is already in `Resources/` and wired up in `Sources/Assets/Asse
 | File | Used as |
 |---|---|
 | `Models/character/lucia.usdz` | Player character: skinned (215 joints), animated procedurally by `CharacterRig` |
+| `Models/peds/*.gdaped` + `.jpg` | Pedestrians (Lucia Caminos, Jason Duval, Lucia prison, Egyptian People ×5), from `tools/pedprep` |
 | `Models/vehicles/vcpd_buffalo_stx.usdz` | Drivable police car, parked by the plaza, also used in traffic |
 | `Models/weapons/glock_9mm.usdz`, `tactical_knife.usdz` | Held in Lucia's right hand (weapon button) |
 | `Models/city/landmarks/jasons_house.usdz` | Stilt house on the beach (its ground plane is cut off at load) |
@@ -177,7 +178,8 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - **Puddles and damp patches:** world-space noise makes them, with high contrast. Roughness is 0.85 dry and 0.35 damp. Standing water darkens the tar almost to black.
   - **Mirror reflections:** puddles, and more faintly damp patches, add an analytic sky reflection along `reflect(−V, N)`, weighted by Schlick Fresnel. It shows the sunset gradient, a sharp sun or moon glint, the skyline below the horizon and, at night, a magenta/cyan neon band. That gives the 0.03-roughness mirror look.
   - **The roughness floor:** SceneKit's own GGX lobe stays at 0.14 or above. A GGX highlight's peak grows as 1/α², and at 0.03 the moon became a blinding orb.
-  - **Street-lamp streaks:** after dark, the six nearest lamps ahead of the camera each leave a long, thin vertical reflection streak on the wet road. The lamps are picked on the CPU every few frames and only pushed when the set changes.
+  - **Street-lamp streaks:** after dark, the six nearest lamps ahead of the camera each leave a long, thin vertical reflection streak on the wet road. The lamps are picked on the CPU every few frames and only pushed when the set changes. Streaks are only long at grazing angles (looking down a street); looking steeply down they shrink to a short glint, so they no longer fan out as spokes. The road paint (lane lines, zebras) carries the same shader, so streaks and reflections continue over the markings instead of disappearing under them.
+  - **Screen-space reflections (`WetReflections`):** an `SCNTechnique` on the renderer. For each road pixel it rebuilds the world position from the depth buffer, recomputes the same puddle mask, and marches the mirrored view ray through the depth buffer (18 steps + 5 refinement, half resolution). Characters, cars, kerbs and lamp posts show in the puddles; where the ray leaves the screen, the analytic sky reflection above remains. Off in the minimal budget tier.
   - Wetness only builds on flat, upward-facing surfaces, so curb sides stay dry.
   - **Micro grain:** about 4 cm of aggregate tilts the normal slightly and varies roughness. It fades with screen footprint, so it only shows where a pixel can resolve it and never shimmers.
   - **Sun streak:** the low sun leaves an anisotropic streak, long along the view and narrow across it, that sits on wet areas. It's added as emission because SceneKit's PBR has no anisotropy. `EnvironmentController` updates its light direction and colour every frame, but only pushes the values when they change.
@@ -205,7 +207,8 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - The sun rises over the ocean and sets inland. Its colour, intensity and direction follow the clock, and a dim moon takes over at night. Shadows are soft and cascaded: 2048² maps, 2 cascades, 8 samples, out to 80 m.
   - **Lighting rig:** besides the sun, there's a cool directional sky fill from the side away from the sun (no shadows) and a warm ground bounce. Exposure tracks the sky.
   - **Humid haze:** it's exponential and takes the horizon colour. Around golden hour it starts nearer, thickens and warms toward the sun, so the far city fades into a humid glow.
-  - **Reflections (IBL):** SceneKit has no reflection probes. Instead, the image-based lighting map that cars, glass and puddles reflect is regenerated every quarter game-hour on a background queue at 512 px, at 1.3× intensity.
+  - **Character sheen:** imported character materials with untextured roughness are capped at 0.48 (hair 0.4, eyes 0.1), so skin, hair and clothes pick up the sky and street lights instead of rendering matte.
+- **Reflections (IBL):** SceneKit has no reflection probes. Instead, the image-based lighting map that cars, glass and puddles reflect is regenerated every quarter game-hour on a background queue at 512 px, at 1.3× intensity.
     - **Contents:** a high-contrast mix of a hot sunset band at the horizon, five bright overhead "softbox" spots, and a magenta/cyan neon bounce band that comes up at night. It also has a procedural Miami skyline: sunlit faces when the sun is behind you, warm windows at night.
     - It drops to 256 or 128 px when the phone is hot.
   - **Reflective windows (`WindowShader`):** on the facades and curtain walls, the glossy window texels become coated mirror glass (metalness 0.88, roughness 0.05), with Fresnel. Facades reflect the sky and street glow; walls stay plaster.
@@ -243,8 +246,10 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - A car on a collision course makes them sidestep or dive out of the way, stop, then walk back to the sidewalk.
   - A hit below 2.5 m/s nudges them aside. Faster, they're knocked down: thrown along the car's path, tumbling, then they lie there, get up and walk back. The car feels a small impulse.
   - The per-frame update makes no heap allocations: fixed-size value-type state in contiguous storage, mutated in place.
-  - Hidden beyond 75 m and outside the view frustum (counted in the HUD's `C`); legs only animate within 45 m and in view.
-  - Low-poly vertex-coloured people (about 120 triangles, one shared material, three draw calls each), 8 outfits.
+  - Hidden beyond 75 m and outside the view frustum (counted in the HUD's `C`).
+  - **Characters (`PedModel`, `Models/peds/*.gdaped`):** Lucia Caminos, Jason Duval, Lucia (prison), and the five Egyptian People (commander, king, resident, slave, warrior). Each is one mesh (4.5k to 10k triangles) in one texture atlas (1024 px, 512 px for the Egyptians), skinned to the same 16-joint skeleton and walked procedurally (hips, knees, ankles, arm swing with elbow bend, pelvis twist with a counter-rotating chest). One draw call each; the shared skeleton means no per-model animation setup.
+  - **`tools/pedprep`** builds them offline on a macOS runner: `export` flattens the USDZ (skinned meshes at their bound pose) and bakes every material into one atlas; `decimate.py` (pymeshlab) either collapses edges while keeping UVs, or, for photogrammetry and card-heavy sources, decimates the shape and bakes the texture from the full-detail mesh onto new UVs; `rig` turns the mesh to face +Z, estimates the joints from cross-sections, and computes skin weights by geodesic distance over the surface (a hand hanging by the hip doesn't drag the hip), with side and anatomy limits. It renders a pose sheet with the same `PedModel` code the game uses.
+  - With no `.gdaped` files, the old low-poly mannequins are used.
 
 ## Minimap
 
@@ -260,9 +265,9 @@ Top right, GTA-style: a rounded square that rotates with the camera (heading-up)
 |---|---|---|---|---|---|---|---|---|
 | full | nominal / fair | 80 m | on / 100 % | 5 octaves / 512 px | 10 | 18 | 80 % | 55 / 130 m |
 | reduced | `.serious`, Low Power Mode, > 1.0 GB, memory warning, or sustained < 28 FPS | 45 m | off / 70 % | 3 / 256 px | 8 | 10 | 72 % | 44 / 104 m |
-| minimal | `.critical`, > 1.15 GB, or still dropping frames | 25 m, half the shadow samples | off / off | 2 / 128 px | 8 | 6 | 67 % | 36 / 85 m |
+| minimal | `.critical`, > 1.15 GB, or still dropping frames | 25 m, half the shadow samples | off / off (and no puddle SSR) | 2 / 128 px | 8 | 6 | 67 % | 36 / 85 m |
 
-The memory limits are set for a 1.2 GB footprint budget.
+The memory limits are set for a 1.2 GB footprint budget. Embedded model textures are repacked offline (`tools/repack_usdz.py`): 512 px colour and 256 px normal / roughness / metal maps on cars, vegetation and props, 256 px on weapons, about 134 MB decoded in all (was about 450 MB). The screenshot tour logs a census of geometry and texture memory per node family and the Metal device's allocated size.
 
 Stepping down is immediate; stepping back up waits for 20 s of good conditions so it doesn't bounce. The HUD shows the thermal state, the tier and the live car and pedestrian counts.
 
@@ -290,7 +295,7 @@ Also: Game Mode is enabled (`GCSupportsGameMode` and the games app category in I
   - **Body motion:** `bodyRollPerG`, `bodyPitchPerG`, `bodySpringHz` and `bodyDamping` set roll, nose dive and squat. They're a cosmetic spring on the body shell, since `SCNPhysicsVehicle` has no roll control.
   - **Drift transitions:** `gripLossRate`, `gripRecoveryRate` and `slideGripScale` ease the rear grip in and out of a slide.
   - **Steering:** it slows with speed, with more angular damping at speed. A slide allows full counter-steer.
-- **Camera:** `CameraRig.swift` sets the FOV boost and the critically damped spring follow. `followSmoothTime` 0.07 s and `verticalSmoothTime` 0.15 s give a light lag, plus the footstep micro-bob.
+- **Camera:** `CameraRig.swift` sets the field of view (52° vertical, about 93° horizontal on a 19.5:9 phone in landscape, narrower than a desktop game so the world reads at phone size; up to +14° at speed) and the critically damped spring follow. `followSmoothTime` 0.07 s and `verticalSmoothTime` 0.15 s give a light lag, plus the footstep micro-bob.
 
 SceneKit doesn't document which direction positive engine force or steering angle points. `VehicleController` checks both against the car's real motion during the first second of driving and flips them if needed. On the very first press of Gas, the car might briefly creep the wrong way.
 
