@@ -148,6 +148,12 @@ struct AssetManifest {
     var surfaces = SurfaceTextures()
     /// Apply a texture set to every loaded material with this name.
     var materialOverrides: [String: TextureSetSpec] = [:]
+    /// Pedestrians: decimated, auto-rigged characters from tools/pedprep (+ a .jpg atlas each).
+    var pedestrians: [String] = [
+        "peds/lucia_caminos.gdaped", "peds/jason_duval.gdaped", "peds/egypt_resident.gdaped",
+        "peds/lucia_prison.gdaped", "peds/egypt_commander.gdaped", "peds/egypt_slave.gdaped",
+        "peds/egypt_king.gdaped", "peds/egypt_warrior.gdaped",
+    ]
 
     static let current = AssetManifest(
         // Lucia: skinned (215 joints) but no clips, so `CharacterRig` animates her

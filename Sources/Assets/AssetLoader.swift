@@ -72,6 +72,15 @@ final class AssetLoader: @unchecked Sendable {
             if assets.knife == nil { assets.warnings.append("\(file): couldn't find the blade / handle parts.") }
         }
 
+        progress(0.16, "Loading pedestrians…")
+        for file in manifest.pedestrians {
+            if let url = resourceURL(directory: "Models", path: file), let model = PedModel.load(url: url) {
+                assets.peds.append(model)
+            } else {
+                assets.warnings.append("Pedestrian not loaded: Models/\(file)")
+            }
+        }
+
         let vehicleCount = max(manifest.vehicles.count, 1)
         for (index, spec) in manifest.vehicles.enumerated() {
             progress(0.18 + 0.22 * Double(index) / Double(vehicleCount), "Loading \(spec.displayName)…")
@@ -103,6 +112,7 @@ final class AssetLoader: @unchecked Sendable {
 
     private func loadCharacter(_ spec: CharacterAssetSpec, into assets: GameAssets) -> CharacterAsset? {
         guard let content = importModel(spec.modelFile, into: assets) else { return nil }
+        PBRMaterialFactory.applyCharacterSheen(in: content)
 
         if !spec.hiddenMaterialKeywords.isEmpty {
             content.enumerateHierarchy { node, _ in

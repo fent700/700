@@ -162,7 +162,11 @@ enum AsphaltSurfaceShader {
     float gdaHUp = max(dot(gdaHalf, gdaUp), 0.05);
     float gdaHT = dot(gdaHalf, gdaT) / gdaHUp;
     float gdaHB = dot(gdaHalf, gdaBi) / gdaHUp;
-    float gdaStreak = exp(-(gdaHT * gdaHT) / 0.09 - (gdaHB * gdaHB) / 0.0016);
+    // Streaks are long only at grazing angles (looking down a street); looking
+    // steeply down they shrink to a short glint instead of spokes across the road.
+    float gdaGrazing = 1.0 - saturate(dot(gdaNormal, gdaV));
+    float gdaStretch = mix(0.003, 1.0, smoothstep(0.35, 0.85, gdaGrazing));
+    float gdaStreak = exp(-(gdaHT * gdaHT) / (0.09 * gdaStretch) - (gdaHB * gdaHB) / 0.0016);
     float gdaWetMask = saturate(gdaPuddle + gdaDamp * 0.35) * gdaRange;
     float gdaLightAbove = saturate(dot(gdaL, gdaUp) * 8.0);
     float gdaStreakFresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(gdaNormal, gdaV)), 5.0);
@@ -200,10 +204,11 @@ enum AsphaltSurfaceShader {
         float gdaLUp = max(dot(gdaLh, gdaUp), 0.05);
         float gdaLT = dot(gdaLh, gdaT) / gdaLUp;
         float gdaLB = dot(gdaLh, gdaBi) / gdaLUp;
-        float gdaLampStreak = exp(-(gdaLT * gdaLT) / 0.16 - (gdaLB * gdaLB) / 0.0009);
+        float gdaLampStreak = exp(-(gdaLT * gdaLT) / (0.12 * gdaStretch) - (gdaLB * gdaLB) / 0.0009);
         gdaLampSum += gdaLampStreak * gdaLamp.w / (1.0 + gdaLampDist * gdaLampDist * 0.0012);
     }
-    _surface.emission.rgb += gdaLampColor * gdaLampSum * (gdaStreakFresnel * 0.6 + 0.4) * saturate(gdaMirror * 1.4 + gdaDamp * 0.4);
+    _surface.emission.rgb += gdaLampColor * gdaLampSum * (gdaStreakFresnel * 0.6 + 0.4)
+        * saturate(gdaMirror * 1.4 + gdaDamp * 0.4) * (0.35 + 0.65 * smoothstep(0.3, 0.8, gdaGrazing));
     """
 
     /// Every material carrying the shader (including LOD copies), for `setLight`.

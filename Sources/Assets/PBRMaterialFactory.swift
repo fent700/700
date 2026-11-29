@@ -81,6 +81,21 @@ enum PBRMaterialFactory {
         }
     }
 
+    /// Imported characters often carry roughness 1 (a common exporter default):
+    /// fully matte, so neither the sky nor the street lights ever show on skin,
+    /// hair or clothes. Caps untextured roughness at a soft sheen.
+    static func applyCharacterSheen(in root: SCNNode) {
+        root.enumerateHierarchy { node, _ in
+            for material in node.geometry?.materials ?? [] where material.lightingModel == .physicallyBased {
+                guard !hasTexture(material.roughness) else { continue }
+                let name = (material.name ?? "").lowercased()
+                let current = (material.roughness.contents as? NSNumber)?.floatValue ?? 1
+                let cap: Float = name.contains("eye") ? 0.1 : (name.contains("hair") ? 0.4 : 0.48)
+                material.roughness.contents = NSNumber(value: min(current, cap))
+            }
+        }
+    }
+
     /// A plain PBR material with no textures.
     static func solid(_ color: UIColor, roughness: Float, metalness: Float = 0) -> SCNMaterial {
         let material = SCNMaterial()

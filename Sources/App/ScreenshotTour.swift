@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import simd
 
 /// Scripted camera tour for CI screenshots, active only when the app is
@@ -108,6 +109,9 @@ final class ScreenshotTour {
         guard let start = startTime, time - start > 2 else { return }      // let the first frames settle
         if index >= steps.count { return }
 
+        if index < 0 {
+            for line in SceneCensus.report(context.world.scene) { print("[Tour] " + line) }
+        }
         if index < 0 || (waitingSince != nil && finishedWaiting(time: time)) {
             index += 1
             waitingSince = nil
@@ -153,7 +157,8 @@ final class ScreenshotTour {
 
     private static func stats(_ c: Context) -> String {
         let lod = c.world.lod.counts
-        return "mem \(MemoryUsage.footprintMB()) MB, LOD H\(lod.high) M\(lod.mid) F\(lod.far) C\(c.world.culledCount), "
+        let gpu = (MTLCreateSystemDefaultDevice()?.currentAllocatedSize ?? 0) / 1_048_576
+        return "mem \(MemoryUsage.footprintMB()) MB, gpu \(gpu) MB, LOD H\(lod.high) M\(lod.mid) F\(lod.far) C\(c.world.culledCount), "
             + "city DC \(c.world.visibleDrawCalls)/\(c.world.cityDrawCalls), mode \(c.player.controlMode), "
             + String(format: "hour %.2f", c.world.environment.timeOfDay.hour)
     }

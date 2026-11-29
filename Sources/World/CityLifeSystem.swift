@@ -210,6 +210,9 @@ final class CityLifeSystem {
     private var pedestrianRoots = ContiguousArray<SCNNode>()
     private var pedestrianLeftLegs = ContiguousArray<SCNNode>()
     private var pedestrianRightLegs = ContiguousArray<SCNNode>()
+    /// Skinned character per pedestrian (nil: the built-in mannequin with swinging legs).
+    private var pedestrianRigs = ContiguousArray<PedInstance?>()
+    private var lifeTime: Float = 0
     private var threats = ContiguousArray<Threat>()
     private var populated = false
 
@@ -223,7 +226,8 @@ final class CityLifeSystem {
 
     // MARK: - Setup
 
-    init(scene: SCNScene, roads: RoadNetwork, vehicleModels: [VehicleModelAsset], seed: UInt64 = 0xC17E) {
+    init(scene: SCNScene, roads: RoadNetwork, vehicleModels: [VehicleModelAsset], pedModels: [PedModel] = [],
+         seed: UInt64 = 0xC17E) {
         self.roads = roads
         rng = SeededGenerator(seed: seed)
         conflicts = CityLifeSystem.buildConflictTable(lane: roads.laneOffset, margin: 7.5)
@@ -258,18 +262,27 @@ final class CityLifeSystem {
             let outfit = outfits[index % outfits.count]
             let root = SCNNode()
             root.name = "Pedestrian.\(index)"
-            let body = SCNNode(geometry: outfit.body)
-            body.castsShadow = true
-            root.addChildNode(body)
             let left = SCNNode(geometry: outfit.leg)
-            left.simdPosition = SIMD3<Float>(0.1, Mannequin.hipHeight, 0)
-            left.castsShadow = true
             let right = SCNNode(geometry: outfit.leg)
-            right.simdPosition = SIMD3<Float>(-0.1, Mannequin.hipHeight, 0)
-            right.castsShadow = true
-            root.addChildNode(left)
-            root.addChildNode(right)
-            root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.92 ... 1.08, using: &rng))
+            if pedModels.isEmpty {
+                let body = SCNNode(geometry: outfit.body)
+                body.castsShadow = true
+                root.addChildNode(body)
+                left.simdPosition = SIMD3<Float>(0.1, Mannequin.hipHeight, 0)
+                left.castsShadow = true
+                right.simdPosition = SIMD3<Float>(-0.1, Mannequin.hipHeight, 0)
+                right.castsShadow = true
+                root.addChildNode(left)
+                root.addChildNode(right)
+                pedestrianRigs.append(nil)
+                root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.92 ... 1.08, using: &rng))
+            } else {
+                // Real characters (tools/pedprep): already at their own heights.
+                let character = pedModels[index % pedModels.count].makeInstance()
+                root.addChildNode(character.node)
+                pedestrianRigs.append(character)
+                root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.96 ... 1.04, using: &rng))
+            }
             root.simdPosition = SIMD3<Float>(0, -200, 0)
             root.isHidden = true
             root.physicsBody = Mannequin.makeBody(radius: pedestrianRadius)
@@ -781,6 +794,7 @@ final class CityLifeSystem {
         gatherThreats(vehicles: vehicles, includeDrivingTraffic: true)
         var spawnedThisFrame = false
         var culled = 0
+        lifeTime += dt
         for i in 0..<CityLifeSystem.pedestrianPoolSize {
             if !pedestrians[i].active {
                 if i < budget.pedestrians, !spawnedThisFrame {
@@ -826,7 +840,18 @@ final class CityLifeSystem {
             }
 
             var bob: Float = 0
-            if distance < pedestrianAnimateRadius && inFrustum {
+            if let rig = pedestrianRigs[i], inFrustum || distance <= 14 {
+                // Skinned characters animate everywhere they're drawn (16 joints: cheap).
+                let pace: Float = mode == .evading ? 3 : 1
+                if moving {
+                    pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2 * pace)
+                        .truncatingRemainder(dividingBy: 2 * Float.pi)
+                }
+                let lying = pedestrians[i].tumble > 0.05
+                let stride: Float = moving && !lying ? (mode == .evading ? 1.55 : 0.75 + 0.2 * pedestrians[i].speed) : 0
+                rig.pose(phase: pedestrians[i].phase, amount: stride, time: lifeTime + Float(i) * 0.7)
+                bob = stride > 0 ? abs(cos(pedestrians[i].phase)) * 0.022 * min(stride, 1.3) : 0
+            } else if pedestrianRigs[i] == nil, distance < pedestrianAnimateRadius && inFrustum {
                 if moving {
                     let pace: Float = mode == .evading ? 3 : 1
                     pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2 * pace)

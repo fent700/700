@@ -23,6 +23,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
     var governor: PerformanceGovernor?
     /// Called (on the render thread) when the governor wants a different internal resolution.
     var onRenderScaleChange: ((Float) -> Void)?
+    /// Wet-road screen-space reflections on / off (a technique on the renderer).
+    var onReflectionsChange: ((Bool) -> Void)?
     /// CI screenshot tour (launch argument `-GDATour` only).
     var tour: ScreenshotTour?
 
@@ -54,6 +56,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
            let budget = governor.evaluate(time: time, deltaTime: Float(deltaTime), fps: frameRate.fps) {
             world.apply(budget)
             onRenderScaleChange?(budget.renderScale)
+            onReflectionsChange?(budget.reflections)
         }
 
         if let tour, let player, let world, let input {

@@ -306,6 +306,20 @@ func compare(_ label: String, _ reference: CGImage?, _ candidate: CGImage?) -> D
 
 let plain = render(lookTowardSun: false)
 let towardSun = render(lookTowardSun: true)
+
+// Wet-road screen-space reflections: the SCNTechnique the game puts on its renderer
+// (functions from default.metallib next to this binary).
+if let technique = WetReflections.makeTechnique() {
+    renderer.technique = technique
+    let reflected = render(lookTowardSun: false)
+    renderer.technique = nil
+    write(reflected, "smoke-ssr.png")
+    let change = compare("SSR vs none", plain, reflected)
+    if change < 0.05 { print("WARNING: the SSR technique changed nothing") }
+    if change > 25 { print("ERROR: the SSR technique wrecked the frame (mean \(change) / 255)") }
+} else {
+    print("ERROR: SceneKit rejected the SSR technique definition")
+}
 let filmic = ColorGrading.filmic()
 let graded = grade(plain, table: filmic)
 write(plain, "smoke-no-grade.png")

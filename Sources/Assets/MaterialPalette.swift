@@ -239,6 +239,9 @@ final class MaterialPalette {
             AsphaltSurfaceShader.apply(to: roadDamaged, wetness: 0.35)
             // Paving dries faster: damp patches and the odd small puddle.
             AsphaltSurfaceShader.apply(to: sidewalk, wetness: 0.22, puddleScale: 0.16)
+            // Lane lines and zebras sit just above the asphalt: same wetness, puddles and
+            // streaks, so reflections run continuously over the markings instead of under them.
+            AsphaltSurfaceShader.apply(to: paint, wetness: 0.55)
         }
     }
 

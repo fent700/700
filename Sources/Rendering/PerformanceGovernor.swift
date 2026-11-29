@@ -51,6 +51,8 @@ final class PerformanceGovernor: @unchecked Sendable {
         var ambientOcclusion: Float
         /// Light-shaft (god ray) strength, 0 … 1.
         var lightShafts: Float
+        /// Screen-space reflections on the wet roads (WetReflections).
+        var reflections: Bool = true
     }
 
     /// The game's footprint budget is 1.2 GB: start shedding detail well before it.
@@ -121,7 +123,7 @@ final class PerformanceGovernor: @unchecked Sendable {
                           shadowSamples: max(settings.shadowSamples / 2, 1), traffic: 8, pedestrians: 6,
                           renderScale: max(settings.renderScale * 0.84, 0.6), lodScale: 0.65,
                           cloudOctaves: 2, reflectionResolution: max(settings.iblResolution / 4, 64),
-                          ambientOcclusion: 0, lightShafts: 0)
+                          ambientOcclusion: 0, lightShafts: 0, reflections: false)
         }
     }
 

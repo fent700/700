@@ -25,7 +25,9 @@ import simd
 ///
 /// All methods are called on SceneKit's render thread.
 final class CameraRig {
-    static let defaultFieldOfView: Float = 62
+    /// Vertical FOV. 52° is ~93° horizontal in landscape on a 19.5:9 phone; wider
+    /// made everything look small on a handheld screen.
+    static let defaultFieldOfView: Float = 52
 
     let rootNode = SCNNode()
     let cameraNode = SCNNode()
@@ -50,7 +52,7 @@ final class CameraRig {
     var pitchRange: ClosedRange<Float> = -1.25 ... -0.02
     var baseFieldOfView: Float = CameraRig.defaultFieldOfView
     /// Extra degrees of FOV at full speed (see `update`'s `fovBoost`).
-    var maxFieldOfViewBoost: Float = 20
+    var maxFieldOfViewBoost: Float = 14
     /// Spring-lag (s) of the focus horizontally / vertically.
     var followSmoothTime: Float = 0.07
     var verticalSmoothTime: Float = 0.15

@@ -98,7 +98,8 @@ final class GameWorld {
 
         var cityLife: CityLifeSystem?
         if let roads = assets.city?.roads {
-            let life = CityLifeSystem(scene: scene, roads: roads, vehicleModels: assets.vehicles.map { $0.model })
+            let life = CityLifeSystem(scene: scene, roads: roads, vehicleModels: assets.vehicles.map { $0.model },
+                                      pedModels: assets.peds)
             if let library = assets.lod {
                 // AI cars never use the full-detail meshes: mid detail is plenty for traffic.
                 for node in life.trafficNodes {
@@ -291,7 +292,7 @@ final class GameWorld {
             lampBest[slot] = SIMD4<Float>(head, distanceSquared)
         }
         for best in lampBest where best.w.isFinite {
-            lampSelection.append(SIMD4<Float>(best.x, best.y, best.z, level * 2.4))
+            lampSelection.append(SIMD4<Float>(best.x, best.y, best.z, level * 1.7))
         }
         AsphaltSurfaceShader.setLamps(lampSelection)
     }

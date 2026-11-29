@@ -135,6 +135,8 @@ final class GameAssets: @unchecked Sendable {
     var pistol: SCNNode?
     var knife: SCNNode?
     var vehicles: [LoadedVehicle] = []
+    /// Pedestrian characters (Models/peds/*.gdaped, see PedModel).
+    var peds: [PedModel] = []
     var city: CityAsset?
     /// LOD meshes for cars and hero palms (city chunks carry their own in `city.chunkLODs`).
     var lod: LODLibrary?
