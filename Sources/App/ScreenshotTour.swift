@@ -158,6 +158,7 @@ final class ScreenshotTour {
         })
         // Health, stamina, ragdoll, BUSTED and WASTED.
         list.append(Step(name: "ragdoll-hit", settle: 0.45) { c in
+            c.player.debugHeal()
             c.player.takeDamage(34, knock: SIMD3<Float>(5.5, 4.2, -2.5))
         })
         list.append(Step(name: "ragdoll-landed", settle: 1.2) { _ in })

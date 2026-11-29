@@ -25,6 +25,12 @@ final class PoliceHelicopter {
     private var lightPoint = SIMD3<Float>(repeating: 0)
     private var leaving = false
     private let altitude: Float = 38
+    /// Where the camera is (set each frame): the beam hides when the camera is
+    /// in or right next to it, since an additive cone filling the screen washes
+    /// the picture out (worst at night, when exposure is high).
+    var cameraPosition = SIMD3<Float>(repeating: 0)
+    private var strobe: Float = 0
+    private var navLights: [SCNNode] = []
 
     var position: SIMD3<Float> { node.simdWorldPosition }
     var forward: SIMD3<Float> {
@@ -123,6 +129,22 @@ final class PoliceHelicopter {
         pool.renderingOrder = 5
 
         for part in [body, canopy, boom, fin, tailRotor, mast, rotor] { node.addChildNode(part) }
+        // Navigation lights (emissive only): red port, green starboard, white tail strobe.
+        let lights: [(SIMD3<Float>, UIColor)] = [(SIMD3<Float>(-1.05, -0.2, 0.3), .red),
+                                                 (SIMD3<Float>(1.05, -0.2, 0.3), .green),
+                                                 (SIMD3<Float>(0, 1.5, -5.6), .white)]
+        for (position, color) in lights {
+            let lamp = SCNNode(geometry: SCNSphere(radius: 0.14))
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor.black
+            material.emission.contents = color
+            lamp.geometry?.firstMaterial = material
+            lamp.simdPosition = position
+            lamp.castsShadow = false
+            node.addChildNode(lamp)
+            navLights.append(lamp)
+        }
         node.isHidden = true
         beam.isHidden = true
         pool.isHidden = true
@@ -197,20 +219,30 @@ final class PoliceHelicopter {
         if !tracking { aim += SIMD3<Float>(sin(sweep) * 14, 0, cos(sweep * 0.7) * 14) }
         lightPoint += (aim - lightPoint) * min(1, dt * 3)
         lightPoint.y = 0.05
-        let strength = 0.25 + 0.75 * night
-        let lit = !leaving && strength > 0.05
-        beam.isHidden = !lit
+        // The light only reads after dusk (in daylight it's invisible anyway).
+        let lit = !leaving && night > 0.25
+        strobe += dt
+        navLights[2].isHidden = strobe.truncatingRemainder(dividingBy: 1.1) > 0.12
+        let top = position - SIMD3<Float>(0, 1.2, -0.5)
+        let span = lightPoint - top
+        let length = simd_length(span)
+        let axis = span / max(length, 0.01)
+        // Camera distance from the cone: hide the beam when inside or close.
+        let along = min(max(simd_dot(cameraPosition - top, axis), 0), length)
+        let radiusThere = 0.15 + 4.35 * along / max(length, 0.01)
+        let fromAxis = simd_distance(cameraPosition, top + axis * along)
+        let beamVisible = lit && fromAxis > radiusThere + 3
+        beam.isHidden = !beamVisible
         pool.isHidden = !lit
-        if lit {
-            let top = position - SIMD3<Float>(0, 1.2, -0.5)
-            let span = lightPoint - top
-            let length = simd_length(span)
+        if beamVisible {
             beam.simdPosition = top + span * 0.5
             beam.simdScale = SIMD3<Float>(1, length, 1)
-            beam.simdOrientation = simd_quatf(from: SIMD3<Float>(0, -1, 0), to: span / max(length, 0.01))
-            beamMaterial.transparency = CGFloat(0.05 + 0.1 * night)
+            beam.simdOrientation = simd_quatf(from: SIMD3<Float>(0, -1, 0), to: axis)
+            beamMaterial.transparency = CGFloat(0.025 + 0.03 * night)
+        }
+        if lit {
             pool.simdPosition = lightPoint
-            poolMaterial.transparency = CGFloat(0.35 + 0.6 * night)
+            poolMaterial.transparency = CGFloat(0.18 + 0.22 * night)
         }
         return sees
     }

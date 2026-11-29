@@ -347,6 +347,7 @@ final class GameWorld {
         if simd_length_squared(flat) > 1e-6 { lastCameraForward = simd_normalize(flat) }
         let focus = player?.focusPosition ?? cameraPosition
         lastFocus = focus
+        police?.cameraPosition = cameraPosition
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
 
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,

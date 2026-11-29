@@ -59,6 +59,11 @@ final class PoliceDispatch {
     private var arrestTime: Float = 0
     private var lastStatus = WantedSystem.Status.clear
 
+    /// Set by GameWorld each frame (the searchlight hides when the camera is in its beam).
+    var cameraPosition = SIMD3<Float>(repeating: 0) {
+        didSet { helicopter?.cameraPosition = cameraPosition }
+    }
+
     /// Outputs for the HUD, the wanted state and the minimap.
     private(set) var seesPlayer = false
     var activeCruisers: Int { units.filter(\.deployed).count + (roadblock == nil ? 0 : 2) }
@@ -312,7 +317,19 @@ final class PoliceDispatch {
             if along < bestDistance { bestDistance = along; best = p }
         }
         guard let junction = best else { return }
-        placeRoadblock(at: junction + axis * 14, axis: axis, spikes: wanted.stars >= 4)
+        let center = junction + axis * 14
+        // Never on top of another car (parked, traffic copies, other cruisers).
+        let across = SIMD3<Float>(axis.z, 0, -axis.x)
+        let slots = [center + across * 2.6, center - across * 2.6, center - axis * 7]
+        let blocked = world.vehicles.vehicles.contains { other in
+            other.node.parent != nil && other !== vehicle
+                && slots.contains { simd_distance(SIMD2<Float>($0.x, $0.z), SIMD2<Float>(other.worldPosition.x, other.worldPosition.z)) < 5.5 }
+        }
+        if blocked {
+            roadblockCooldown = 3
+            return
+        }
+        placeRoadblock(at: center, axis: axis, spikes: wanted.stars >= 4)
     }
 
     private func placeRoadblock(at center: SIMD3<Float>, axis: SIMD3<Float>, spikes: Bool) {

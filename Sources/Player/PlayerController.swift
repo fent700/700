@@ -323,6 +323,8 @@ final class PlayerController {
 
     func debugEndFocus() { vitals.endFocus() }
 
+    func debugHeal() { vitals.restore() }
+
     func debugSetWeapon(_ weapon: CharacterRig.Weapon) {
         guard avatar.hasWeapons || weapon == .none else { return }
         avatar.weapon = weapon
