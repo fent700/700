@@ -181,7 +181,9 @@ final class PedInstance {
         // geometry.copy() shares the vertex buffers; the skinner is per instance.
         let geometry = (model.geometry.copy() as? SCNGeometry) ?? model.geometry
         let inverseBinds = model.rest.map { position -> NSValue in
-            NSValue(scnMatrix4: SCNMatrix4MakeTranslation(CGFloat(-position.x), CGFloat(-position.y), CGFloat(-position.z)))
+            var m = matrix_identity_float4x4
+            m.columns.3 = SIMD4<Float>(-position.x, -position.y, -position.z, 1)
+            return NSValue(scnMatrix4: SCNMatrix4(m))
         }
         let skinner = SCNSkinner(baseGeometry: geometry, bones: joints, boneInverseBindTransforms: inverseBinds,
                                  boneWeights: model.boneWeights, boneIndices: model.boneIndices)
