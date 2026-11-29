@@ -111,9 +111,6 @@ final class CombatSystem {
         }
     }
 
-    /// Effect nodes (for shader pre-warming).
-    var effectNodes: [SCNNode] { [flash] + tracers.map(\.node) + puffs.map(\.node) }
-
     // MARK: - Pistol
 
     /// One shot from `muzzle` toward `aimPoint` (already auto-aimed). Returns where it landed.

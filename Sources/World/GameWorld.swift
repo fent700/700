@@ -154,14 +154,6 @@ final class GameWorld {
         return name.contains("police") || name.contains("vcpd")
     }
 
-    /// Things to compile shaders for before they first appear (cars, cruisers, effects).
-    func prewarmObjects() -> [Any] {
-        // Only nodes in the scene (the stashed cruisers share the parked cruiser's materials).
-        var objects: [Any] = vehicles.vehicles.map { $0.node }.filter { $0.parent != nil }
-        objects += combat.effectNodes
-        return objects
-    }
-
     // MARK: - Carjacking, police pool
 
     /// Swaps AI car `index` for a drivable copy at the same spot (the traffic car
