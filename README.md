@@ -155,8 +155,10 @@ Each step logs memory, LOD counts and draw calls. The Simulator has no MetalFX, 
 |---|---|---|
 | Left side (thumbstick appears under your thumb) | Walk / run, relative to the camera | Steer |
 | Right side drag | Orbit camera 360° | Orbit camera (it drifts back behind the car after ~1 s) |
-| Buttons, bottom right | Sprint (running figure, hold), Jump (up arrow), weapon switch (fist → pistol → knife) | Gas (▲), Brake (▼, reverses when stopped), Handbrake (brake-warning symbol, drift) |
-| Context button | Enter (car symbol, within 3 m of a car door) | Exit (walking figure, below 25 km/h) |
+| Buttons, bottom right | Attack (boxing figure / scope / knife: hold with the pistol to aim and fire), Sprint (running figure, hold), Jump (up arrow), weapon switch (hand → pistol → knife) | Gas (▲), Brake (▼, reverses when stopped), Handbrake (brake-warning symbol, drift) |
+| Context button | Enter (car symbol, an unlocked car within 3 m), Break in (open padlock, a locked parked car), Jack (wrestlers, a stopped or slow traffic car) | Exit (walking figure, below 25 km/h) |
+
+Wanted stars sit under the minimap (they pulse while the police are searching). A small reticle shows while the pistol is raised, and "BUSTED" fills the screen after an arrest.
 
 The buttons are Rockstar-style: translucent dark discs with a thin white rim and a white symbol. They're monochrome with no words (the names are VoiceOver labels only), and the weapon button draws the current weapon's silhouette.
 
@@ -179,7 +181,7 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - **Mirror reflections:** puddles, and more faintly damp patches, add an analytic sky reflection along `reflect(−V, N)`, weighted by Schlick Fresnel. It shows the sunset gradient, a sharp sun or moon glint, the skyline below the horizon and, at night, a magenta/cyan neon band. That gives the 0.03-roughness mirror look.
   - **The roughness floor:** SceneKit's own GGX lobe stays at 0.14 or above. A GGX highlight's peak grows as 1/α², and at 0.03 the moon became a blinding orb.
   - **Street-lamp streaks:** after dark, the six nearest lamps ahead of the camera each leave a long, thin vertical reflection streak on the wet road. The lamps are picked on the CPU every few frames and only pushed when the set changes. Streaks are only long at grazing angles (looking down a street); looking steeply down they shrink to a short glint, so they no longer fan out as spokes. The road paint (lane lines, zebras) carries the same shader, so streaks and reflections continue over the markings instead of disappearing under them.
-  - **Screen-space reflections (`WetReflections`):** an `SCNTechnique` on the renderer. For each road pixel it rebuilds the world position from the depth buffer, recomputes the same puddle mask, and marches the mirrored view ray through the depth buffer (18 steps + 5 refinement, half resolution). Characters, cars, kerbs and lamp posts show in the puddles; where the ray leaves the screen, the analytic sky reflection above remains. Off in the minimal budget tier.
+  - **Screen-space reflections (`AtmosphereTechnique`):** an `SCNTechnique` on the renderer. For each road pixel it rebuilds the world position from the depth buffer, recomputes the same puddle mask, and marches the mirrored view ray through the depth buffer (18 steps + 5 refinement, half resolution). Characters, cars, kerbs and lamp posts show in the puddles; where the ray leaves the screen, the analytic sky reflection above remains. Off in the minimal budget tier.
   - Wetness only builds on flat, upward-facing surfaces, so curb sides stay dry.
   - **Micro grain:** about 4 cm of aggregate tilts the normal slightly and varies roughness. It fades with screen footprint, so it only shows where a pixel can resolve it and never shimmers.
   - **Sun streak:** the low sun leaves an anisotropic streak, long along the view and narrow across it, that sits on wet areas. It's added as emission because SceneKit's PBR has no anisotropy. `EnvironmentController` updates its light direction and colour every frame, but only pushes the values when they change.
@@ -225,6 +227,19 @@ Every rendering setting is in `Sources/Rendering/RenderSettings.swift`. `RenderS
   - **How it works:** an `SCNRenderer` draws into an offscreen texture, which MetalFX upscales into an `MTKView`. SceneKit still runs physics and the game loop inside that render call.
   - **Automatic fallback:** for its first few seconds the backend checks that frames contain real pixels and that physics is advancing. If either check fails, or MetalFX isn't available (for example in the Simulator), it switches to an `SCNView` rendering at the same 80% that Core Animation stretches to full size.
   - **Other modes:** set `upscaling` to `.systemScale` to always use the stretched `SCNView`, or to `.native` for full resolution. `renderScale` is meant for 0.75–0.85.
+
+- **Aerial haze (`AtmosphereTechnique`, second pass):** humid Miami air, from the depth buffer. Extinction is integrated along each view ray through a layer that thins with height (45 m scale height), so street level hazes before rooftops; the in-scattered light is the sky's horizon colour plus a forward-scattering glow toward the sun (strong at golden hour, gone at night, when a dim violet city glow replaces it). Density follows the time of day (thickest around golden hour). SceneKit's own fog still closes off the far distance so culling can't pop.
+- **Technique symbols:** SceneKit leaves `scn_frame` empty in DRAW_QUAD passes, so the camera (view, inverse view, lens) and the lighting are technique symbols set each frame and packed by field name into one Metal struct (`GdaFrame`, buffer 0), as in Apple's "Postprocessing a Scene With Custom Symbols". The depth buffer is reversed (near 1, sky 0). `tools/shader-smoke` checks the symbols arrive and the ground reconstructs, and renders the reflections and the haze.
+
+## Combat, wanted level, carjacking
+
+- **Pistol** (`CombatSystem`): hold Attack to raise it; Lucia turns to the camera's view, walks slower, and fires every 0.3 s. Soft auto-aim takes the person nearest the aim line (40 m, 14° cone); a physics ray against buildings and cars decides whether the shot gets there. Each shot has a muzzle flash (an emissive star and halo; no SCNLight, since switching lights makes SceneKit recompile lit materials), a tracer, recoil in the arms and camera, and a dust puff where it lands.
+- **Knife / fists:** tap Attack for a slash (lethal, 1.75 m, 70° arc) or a jab (knocks the person over; they get up and run). Lucia turns to the nearest person in front first so the swing connects.
+- **Pedestrian reactions:** people shot or stabbed go down and stay down (no collider, cleared after 45 s once out of the way); everyone within ~28 m of gunfire, or nearer a fight, runs away (a weaving sprint), then walks back to the sidewalk.
+- **Wanted level** (`WantedSystem`): witnessed gunfire, assault or a witnessed break-in give one star, a carjacking one, a killing two and one more each (at most every 2.5 s), up to five. Out of sight for 26 s, it drops a star every 13 s.
+- **Police** (`PoliceDispatch`): from one star a VCPD Buffalo cruiser (two from three stars) appears on a junction 50–100 m away, behind the camera if possible, light bar flashing red / blue, and drives at you junction to junction over the road grid (breadth-first), straight in for the last 30 m, backing out when wedged. Stand still on foot beside one for 2.5 s and you're busted: stars cleared, back at the spawn point, unarmed. Cruisers are pooled (two, built and shader-prepared at load) and leave the scene when they stand down.
+- **Carjacking:** next to a stopped or slow traffic car, Jack walks Lucia to the driver's door, she hauls the driver out (thrown to the ground, gets up and runs), and the traffic car is swapped for a drivable copy of the same model (at most two per model, reused) that she gets into.
+- **Slim jim:** parked cars start locked. Break In walks to the driver's door and works a slim jim (a thin steel strip in the right hand, left hand braced on the frame) down the window seal for 2.4 s. Half the time the alarm goes off (flashing amber corner lamps, and a star even without witnesses). A car you've been in stays unlocked.
 
 ## City life
 
