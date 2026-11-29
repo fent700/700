@@ -92,6 +92,10 @@ struct PlayerTuning {
 final class PlayerController {
     enum State {
         case onFoot
+        /// Walking to a traffic car's door, then hauling the driver out (`atDoor` from then).
+        case jacking(car: Int, elapsed: TimeInterval, atDoor: TimeInterval?)
+        /// Walking to a locked parked car, then working the slim jim.
+        case breakingIn(any Drivable, elapsed: TimeInterval, atDoor: TimeInterval?)
         case enteringVehicle(any Drivable, elapsed: TimeInterval)
         case boarding(any Drivable, elapsed: TimeInterval)
         case driving(any Drivable)
@@ -108,6 +112,16 @@ final class PlayerController {
     /// Facing angle about +Y. π faces -Z (toward the test block at spawn).
     private var heading: Float = Float.pi
     private var interactTarget: (any Drivable)?
+    /// AI car whose driver could be pulled out (when no parked car is in reach).
+    private var jackTarget: Int?
+
+    // Combat.
+    private var fireCooldown: Float = 0
+    private var meleeTime: Float = -1          // < 0: no swing in progress
+    private var meleeHitDone = false
+    private(set) var isAiming = false
+    private var aimHold: Float = 0
+    private var driverEjected = false
     private var isGrounded = false
     private var isSprinting = false
 
@@ -152,7 +166,7 @@ final class PlayerController {
     /// Puts the player (on foot) at `position` facing `heading` (radians about +Y,
     /// 0 = +Z), with the camera behind. For the screenshot tour / debugging.
     func debugTeleport(to position: SIMD3<Float>, heading newHeading: Float, cameraPitch: Float = -0.2) {
-        guard case .onFoot = state else { return }
+        forceOnFoot()
         avatar.activate(at: position + SIMD3<Float>(0, avatar.halfHeight + 0.05, 0))
         heading = newHeading
         avatar.setHeading(newHeading)
@@ -175,12 +189,55 @@ final class PlayerController {
     var interactPrompt: String? {
         switch state {
         case .onFoot:
-            return interactTarget == nil ? nil : "Enter"
+            if let interactTarget { return interactTarget.isLocked ? "Break in" : "Enter" }
+            return jackTarget == nil ? nil : "Jack"
         case .driving(let vehicle):
             return abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh ? "Exit" : nil
-        case .enteringVehicle, .boarding, .exitingVehicle:
+        case .enteringVehicle, .boarding, .exitingVehicle, .jacking, .breakingIn:
             return nil
         }
+    }
+
+    /// On foot and not moving (police can make an arrest).
+    var isStandingStill: Bool {
+        if case .onFoot = state { return moveSpeed < 0.6 }
+        return false
+    }
+
+    /// Arrested: back to the spawn point, unarmed.
+    func busted() {
+        forceOnFoot()
+        avatar.weapon = .none
+        avatar.activate(at: spawnPoint)
+    }
+
+    /// Out of any car or scripted move at once (arrest, tour, debugging).
+    private func forceOnFoot() {
+        switch state {
+        case .driving(let vehicle), .boarding(let vehicle, _):
+            vehicle.isOccupied = false
+            vehicle.input = .neutral
+            avatar.activate(at: vehicle.exitPosition())
+        case .jacking(let car, _, _):
+            world.cityLife?.cancelJack(car)
+        case .exitingVehicle, .enteringVehicle, .breakingIn:
+            avatar.activate(at: avatar.worldPosition + SIMD3<Float>(0, 0.2, 0))
+        case .onFoot:
+            break
+        }
+        avatar.action = .none
+        meleeTime = -1
+        endAiming()
+        state = .onFoot
+        moveSpeed = 0
+    }
+
+    /// Screenshot tour: start pulling the driver out of AI car `car` right away.
+    func debugJack(car: Int) {
+        guard case .onFoot = state, let life = world.cityLife else { return }
+        life.holdForJack(car)
+        driverEjected = false
+        state = .jacking(car: car, elapsed: 0, atDoor: nil)
     }
 
     /// Where the player is: the car while driving (or climbing in), otherwise the character.
@@ -222,12 +279,29 @@ final class PlayerController {
 
         switch state {
         case .onFoot:
-            if input.weaponPressed, avatar.hasWeapons { cycleWeapon() }
+            if input.weaponPressed, avatar.hasWeapons, meleeTime < 0 { cycleWeapon() }
             updateOnFoot(deltaTime: deltaTime, input: input)
-            if input.interactPressed, let vehicle = interactTarget {
-                interactTarget = nil
-                state = .enteringVehicle(vehicle, elapsed: 0)
+            updateCombat(deltaTime: Float(deltaTime), input: input)
+            if input.interactPressed, meleeTime < 0 {
+                if let vehicle = interactTarget {
+                    interactTarget = nil
+                    endAiming()
+                    state = vehicle.isLocked ? .breakingIn(vehicle, elapsed: 0, atDoor: nil)
+                        : .enteringVehicle(vehicle, elapsed: 0)
+                } else if let car = jackTarget, let life = world.cityLife {
+                    jackTarget = nil
+                    endAiming()
+                    life.holdForJack(car)
+                    driverEjected = false
+                    state = .jacking(car: car, elapsed: 0, atDoor: nil)
+                }
             }
+
+        case .jacking(let car, let elapsed, let atDoor):
+            updateJacking(car, elapsed: elapsed + deltaTime, atDoor: atDoor, deltaTime: deltaTime)
+
+        case .breakingIn(let vehicle, let elapsed, let atDoor):
+            updateBreakingIn(vehicle, elapsed: elapsed + deltaTime, atDoor: atDoor, deltaTime: deltaTime)
 
         case .enteringVehicle(let vehicle, let elapsed):
             updateEntering(vehicle, elapsed: elapsed + deltaTime, deltaTime: deltaTime)
@@ -277,7 +351,7 @@ final class PlayerController {
                              alignSmoothTime: smoothTime,
                              alignPitch: tuning.driveCameraPitch,
                              fovBoost: speedFraction)
-        case .onFoot, .enteringVehicle, .exitingVehicle:
+        case .onFoot, .enteringVehicle, .exitingVehicle, .jacking, .breakingIn:
             let position = avatar.worldPosition
             cameraRig.autoAlignDelay = 1.2
             cameraRig.followSmoothTime = tuning.footFollowTime
@@ -319,7 +393,7 @@ final class PlayerController {
         var wish = cameraRight * move.x + cameraForward * move.y
         let amount = min(simd_length(wish), 1)
         if amount > 0.001 { wish = simd_normalize(wish) }
-        isSprinting = input.sprint && amount > 0.1
+        isSprinting = input.sprint && amount > 0.1 && !isAiming
 
         let velocity = body.velocity
         var horizontal = SIMD3<Float>(velocity.x, 0, velocity.z)
@@ -328,7 +402,7 @@ final class PlayerController {
         if actualSpeed < moveSpeed - 1 { moveSpeed = actualSpeed }
 
         if isGrounded {
-            var targetSpeed = (isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount
+            var targetSpeed = (isSprinting ? tuning.sprintSpeed : tuning.walkSpeed) * amount * (isAiming ? 0.55 : 1)
             var turning: Float = 0
             if amount > 0.05 {
                 let wishYaw = atan2(wish.x, wish.z)
@@ -392,6 +466,7 @@ final class PlayerController {
         interactTarget = world.vehicles.nearestEnterableVehicle(to: position,
                                                                 within: tuning.interactRadius,
                                                                 maxSpeedKmh: tuning.maxEnterVehicleSpeedKmh)
+        jackTarget = interactTarget == nil ? world.cityLife?.jackableCar(near: position, within: 3.2) : nil
     }
 
     /// Head (and a little spine) turn toward the camera's view direction.
@@ -399,6 +474,191 @@ final class PlayerController {
         let yaw = cameraRig.yaw
         let cameraFacing = atan2(-sin(yaw), -cos(yaw))
         avatar.setLook(yaw: shortestAngle(from: heading, to: cameraFacing), deltaTime: deltaTime)
+    }
+
+    // MARK: - Combat
+
+    /// Pistol: hold to aim (face the crosshair, walk pace) and fire every 0.3 s.
+    /// Knife / fists: tap for a slash / jab (one hit at the swing's peak).
+    private func updateCombat(deltaTime dt: Float, input: InputSnapshot) {
+        fireCooldown -= dt
+        let position = avatar.worldPosition
+        let yaw = cameraRig.yaw
+        let cameraForward = SIMD3<Float>(-sin(yaw), 0, -cos(yaw))
+
+        // Melee swing in progress.
+        if meleeTime >= 0 {
+            let length: Float = avatar.action == .slash ? 0.42 : 0.38
+            meleeTime += dt
+            avatar.actionPhase = min(meleeTime / length, 1)
+            if !meleeHitDone && meleeTime > length * 0.42 {
+                meleeHitDone = true
+                world.combat.melee(avatar.action == .slash ? .knife : .fist, from: position,
+                                   forward: SIMD3<Float>(sin(heading), 0, cos(heading)))
+            }
+            if meleeTime >= length {
+                meleeTime = -1
+                avatar.action = .none
+            }
+            return
+        }
+
+        switch avatar.weapon {
+        case .pistol:
+            if input.attackHeld || input.attackPressed {
+                aimHold = 0.35
+            } else {
+                aimHold -= dt
+            }
+            isAiming = aimHold > 0
+            guard isAiming else { avatar.aimPitch *= 0.8; return }
+            // Face where the camera looks.
+            heading += shortestAngle(from: heading, to: atan2(cameraForward.x, cameraForward.z)) * smoothingFactor(14, dt)
+            avatar.setHeading(heading)
+            let chest = position + SIMD3<Float>(0, 0.55, 0)
+            let aimDirection = simd_normalize(SIMD3<Float>(cameraForward.x, -0.04, cameraForward.z))
+            let target = world.cityLife?.aimTarget(from: chest, direction: aimDirection, maxDistance: 40,
+                                                   coneCos: cos(Float.pi * 14 / 180))
+            let aimPoint = target?.point ?? chest + aimDirection * 40
+            let toAim = aimPoint - chest
+            let pitchTarget = atan2(toAim.y, max(simd_length(SIMD2<Float>(toAim.x, toAim.z)), 0.1))
+            avatar.aimPitch += (pitchTarget - avatar.aimPitch) * smoothingFactor(12, dt)
+            if (input.attackHeld || input.attackPressed), fireCooldown <= 0 {
+                fireCooldown = 0.3
+                let muzzle = avatar.rightHandWorldPosition.map { $0 + simd_normalize(toAim) * 0.18 } ?? chest
+                world.combat.fire(from: muzzle, toward: aimPoint, target: target?.index, shooter: position,
+                                  physicsWorld: world.scene.physicsWorld)
+                avatar.recoil = 1
+                cameraRig.addLook(SIMD2<Float>(Float.random(in: -1.5 ... 1.5), -4), sensitivity: tuning.lookSensitivity)
+            }
+        case .knife, .none:
+            isAiming = false
+            if input.attackPressed {
+                avatar.action = avatar.weapon == .knife ? .slash : .punch
+                avatar.actionPhase = 0
+                meleeTime = 0
+                meleeHitDone = false
+                // Turn to the nearest person in front, if any, so the swing connects.
+                let forward = SIMD3<Float>(sin(heading), 0, cos(heading))
+                if let target = world.cityLife?.aimTarget(from: position + SIMD3<Float>(0, 0.4, 0), direction: forward,
+                                                          maxDistance: 2.6, coneCos: cos(Float.pi * 75 / 180)) {
+                    let to = target.point - position
+                    heading = atan2(to.x, to.z)
+                    avatar.setHeading(heading)
+                }
+            }
+        }
+    }
+
+    private func endAiming() {
+        isAiming = false
+        aimHold = 0
+        avatar.aimPitch = 0
+    }
+
+    // MARK: - Carjacking and breaking in
+
+    /// Walk to the driver's door; pull the driver out; take the car.
+    private func updateJacking(_ car: Int, elapsed: TimeInterval, atDoor: TimeInterval?, deltaTime: TimeInterval) {
+        guard let life = world.cityLife else { state = .onFoot; return }
+        let dt = Float(deltaTime)
+        let door = life.driverDoor(ofCar: car)
+        let pose = life.carPose(car)
+        if let atDoor {
+            let t = atDoor + deltaTime
+            let pullLength: TimeInterval = 1.35
+            setHorizontalVelocity(.zero)
+            let toCar = pose.position - avatar.worldPosition
+            turn(toward: simd_normalize(SIMD3<Float>(toCar.x, 0, toCar.z)), deltaTime: dt)
+            avatar.action = .pull
+            avatar.actionPhase = Float(t / pullLength)
+            // Lean back as the driver comes out.
+            avatar.setLean(roll: 0, pitch: t > 0.5 ? -0.12 : 0.05, deltaTime: dt)
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: dt)
+            if t > 0.55, !driverEjected {
+                driverEjected = true
+                life.ejectDriver(fromCar: car, puller: avatar.worldPosition)
+                let witnesses = life.pedestrianCount(near: avatar.worldPosition, radius: 25)
+                life.panic(around: avatar.worldPosition, radius: 12)
+                world.wanted.report(.carjack, witnesses: witnesses)
+            }
+            if t >= pullLength {
+                avatar.action = .none
+                guard let vehicle = world.claimTrafficCar(car) else { state = .onFoot; return }
+                beginBoarding(vehicle, door: door)
+            } else {
+                state = .jacking(car: car, elapsed: elapsed, atDoor: t)
+            }
+            return
+        }
+        // Walking over.
+        let position = avatar.worldPosition
+        var toDoor = door - position
+        toDoor.y = 0
+        let distance = simd_length(toDoor)
+        if distance < 0.5 || elapsed > tuning.enterTimeout {
+            state = .jacking(car: car, elapsed: elapsed, atDoor: 0)
+            return
+        }
+        if elapsed > tuning.enterTimeout + 1 {
+            life.cancelJack(car)
+            state = .onFoot
+            return
+        }
+        let direction = toDoor / distance
+        moveSpeed += (min(tuning.walkSpeed * 1.3, distance * 2.5 + 0.8) - moveSpeed) * smoothingFactor(8, dt)
+        setHorizontalVelocity(direction * moveSpeed)
+        turn(toward: direction, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: moveSpeed, isSprinting: false, isGrounded: true, deltaTime: dt)
+        state = .jacking(car: car, elapsed: elapsed, atDoor: nil)
+    }
+
+    /// Walk to the driver's door; slim jim the lock; maybe set the alarm off; get in.
+    private func updateBreakingIn(_ vehicle: any Drivable, elapsed: TimeInterval, atDoor: TimeInterval?,
+                                  deltaTime: TimeInterval) {
+        let dt = Float(deltaTime)
+        guard let door = vehicle.doorWorldPositions().first else { beginBoarding(vehicle, door: avatar.worldPosition); return }
+        if let atDoor {
+            let t = atDoor + deltaTime
+            let workLength: TimeInterval = 2.4
+            setHorizontalVelocity(.zero)
+            let toCar = vehicle.worldPosition - avatar.worldPosition
+            turn(toward: simd_normalize(SIMD3<Float>(toCar.x, 0, toCar.z)), deltaTime: dt)
+            avatar.action = .slimJim
+            avatar.actionPhase = Float(t)
+            avatar.setLean(roll: 0, pitch: 0.08, deltaTime: dt)
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: dt)
+            if t >= workLength {
+                avatar.action = .none
+                vehicle.isLocked = false
+                let position = avatar.worldPosition
+                let witnesses = world.cityLife?.pedestrianCount(near: position, radius: 20) ?? 0
+                if Float.random(in: 0 ... 1) < 0.5 {
+                    vehicle.triggerAlarm(duration: 9)
+                    world.wanted.report(.breakIn, witnesses: witnesses + 1)   // the alarm is a witness
+                } else {
+                    world.wanted.report(.breakIn, witnesses: witnesses >= 2 ? witnesses : 0)
+                }
+                beginBoarding(vehicle, door: door)
+            } else {
+                state = .breakingIn(vehicle, elapsed: elapsed, atDoor: t)
+            }
+            return
+        }
+        let position = avatar.worldPosition
+        var toDoor = door - position
+        toDoor.y = 0
+        let distance = simd_length(toDoor)
+        if distance < 0.45 || elapsed >= tuning.enterTimeout {
+            state = .breakingIn(vehicle, elapsed: elapsed, atDoor: 0)
+            return
+        }
+        let direction = toDoor / distance
+        moveSpeed += (min(tuning.walkSpeed, distance * 2.5 + 0.6) - moveSpeed) * smoothingFactor(8, dt)
+        setHorizontalVelocity(direction * moveSpeed)
+        turn(toward: direction, deltaTime: dt)
+        avatar.updateAnimation(groundSpeed: moveSpeed, isSprinting: false, isGrounded: true, deltaTime: dt)
+        state = .breakingIn(vehicle, elapsed: elapsed, atDoor: nil)
     }
 
     // MARK: - Getting in

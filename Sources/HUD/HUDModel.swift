@@ -14,6 +14,13 @@ struct HUDSnapshot: Equatable {
     /// Held weapon (`CharacterRig.Weapon` raw value) and whether any can be held.
     var weapon: Int = 0
     var hasWeapons = false
+    /// Wanted level 0 … 5; searching = the police lost sight (stars flash).
+    var wantedStars: Int = 0
+    var wantedSearching = false
+    /// Just arrested (banner).
+    var busted = false
+    /// Pistol raised: show the reticle.
+    var aiming = false
     var speedKmh: Int = 0
     var fps: Int = 0
     var memoryMB: Int = 0

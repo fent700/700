@@ -157,6 +157,12 @@ protocol Drivable: AnyObject {
     var node: SCNNode { get }
     var input: VehicleInput { get set }
     var isOccupied: Bool { get set }
+    /// Parked and locked: getting in means breaking in (slim jim) first.
+    var isLocked: Bool { get set }
+    /// Hazards flash for a while (break-in alarm).
+    func triggerAlarm(duration: Float)
+    /// Roof light bar (police pursuit).
+    func setSiren(_ on: Bool)
     /// Signed: positive moving forward, negative in reverse.
     var speedKmh: Float { get }
     var worldPosition: SIMD3<Float> { get }

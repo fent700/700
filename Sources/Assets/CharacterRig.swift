@@ -50,6 +50,19 @@ final class CharacterRig {
         case none, pistol, knife
     }
 
+    /// One-off upper-body actions, blended over everything else (`actionPhase` 0 … 1).
+    enum Action: Int {
+        case none
+        /// Right jab (unarmed).
+        case punch
+        /// Right-hand knife slash, high right to low left.
+        case slash
+        /// Both hands at a car door handle, then pulling back (carjack).
+        case pull
+        /// Right hand works a slim jim down the window seal, left hand braced on the roof.
+        case slimJim
+    }
+
     /// Per-frame input.
     struct Input {
         var speed: Float = 0            // ground speed, m/s
@@ -57,6 +70,12 @@ final class CharacterRig {
         var verticalSpeed: Float = 0
         var lookYaw: Float = 0          // head / spine turn toward the camera, radians (+ = left)
         var weapon: Weapon = .none
+        var action: Action = .none
+        var actionPhase: Float = 0
+        /// Pistol recoil kick, 0 … 1 (decays in the caller).
+        var recoil: Float = 0
+        /// Pistol aim pitch, radians (+ = up).
+        var aimPitch: Float = 0
         var deltaTime: Float = 1.0 / 30
     }
 
@@ -92,6 +111,7 @@ final class CharacterRig {
     private var smoothedSpeed: Float = 0
     private var airBlend: Float = 0
     private var weaponBlend: [Float] = [0, 0, 0]
+    private var actionBlend: Float = 0
     private var currentWorld: [ObjectIdentifier: simd_quatf] = [:]
 
     /// Summary for logs.
@@ -365,6 +385,7 @@ final class CharacterRig {
             let target: Float = input.weapon.rawValue == w ? 1 : 0
             weaponBlend[w] += (target - weaponBlend[w]) * min(1, dt * 9)
         }
+        actionBlend += ((input.action == .none ? 0 : 1) - actionBlend) * min(1, dt * 16)
 
         // Cadence: step length grows with speed.
         let stepLength = min(max(0.45 + 0.28 * v, 0.5), 2.1)
@@ -482,6 +503,20 @@ final class CharacterRig {
                 upper = simd_slerp(upper, knifeUpper, weaponBlend[2])
                 lower = simd_slerp(lower, knifeLower, weaponBlend[2])
             }
+            // Pistol recoil and aim pitch: the aimed arms tip up together.
+            if weaponBlend[1] > 0.001 {
+                let tilt = rot(-(input.aimPitch * 0.8 + input.recoil * 0.32) * weaponBlend[1], X)
+                upper = tilt * upper
+                lower = tilt * rot(-input.recoil * 0.12 * weaponBlend[1], X) * lower
+            }
+            // One-off actions (punch, slash, carjack pull, slim jim).
+            if actionBlend > 0.001, input.action != .none,
+               let pose = actionPose(input.action, phase: input.actionPhase, side: side) {
+                let actionUpper = spineDelta * simd_quatf(from: armRestDirection[side], to: simd_normalize(pose.0))
+                let actionLower = spineDelta * simd_quatf(from: armRestDirection[side], to: simd_normalize(pose.1))
+                upper = simd_slerp(upper, actionUpper, actionBlend)
+                lower = simd_slerp(lower, actionLower, actionBlend)
+            }
             if let clavicle = clavicles[side] { delta[ObjectIdentifier(clavicle)] = spineDelta }
             delta[ObjectIdentifier(arm.root)] = upper
             delta[ObjectIdentifier(arm.mid)] = lower
@@ -503,6 +538,55 @@ final class CharacterRig {
         }
 
         apply()
+    }
+
+    /// Upper / lower arm directions (body space: +Z forward, +X the character's
+    /// left, side 0 = left) for an action at `phase`, or nil to leave that arm alone.
+    private func actionPose(_ action: Action, phase t: Float, side: Int) -> (SIMD3<Float>, SIMD3<Float>)? {
+        let lateral: Float = side == 0 ? 1 : -1        // outward for this arm
+        switch action {
+        case .none:
+            return nil
+        case .punch:
+            if side == 0 {
+                // Guard: left fist up by the chin.
+                return (SIMD3<Float>(0.3, -0.75, 0.55), SIMD3<Float>(-0.35, 0.75, 0.55))
+            }
+            // Wind back, snap out, recover.
+            let out = sin(min(max((t - 0.15) / 0.55, 0), 1) * Float.pi)
+            let upper = simd_mix(SIMD3<Float>(-0.25, -0.7, 0.3), SIMD3<Float>(0.12, 0.05, 1), SIMD3<Float>(repeating: out))
+            let lower = simd_mix(SIMD3<Float>(0.1, 0.7, 0.7), SIMD3<Float>(0.1, 0.06, 1), SIMD3<Float>(repeating: out))
+            return (upper, lower)
+        case .slash:
+            if side == 0 { return (SIMD3<Float>(0.45, -0.6, 0.65), SIMD3<Float>(-0.2, 0.4, 0.9)) }
+            // High on the right, across the body to low left.
+            let s = min(max((t - 0.1) / 0.6, 0), 1)
+            let k = s * s * (3 - 2 * s)
+            let upper = simd_mix(SIMD3<Float>(-0.7, 0.55, 0.3), SIMD3<Float>(0.55, -0.35, 0.75), SIMD3<Float>(repeating: k))
+            let lower = simd_mix(SIMD3<Float>(-0.55, 0.75, 0.4), SIMD3<Float>(0.75, -0.2, 0.65), SIMD3<Float>(repeating: k))
+            return (upper, lower)
+        case .pull:
+            // Reach for the handle (both hands), then haul back and out.
+            let reach = min(t / 0.35, 1)
+            let haul = min(max((t - 0.35) / 0.4, 0), 1)
+            let forward = SIMD3<Float>(0.15 * lateral * -1, -0.35, 1)
+            let back = SIMD3<Float>(0.35 * lateral, -0.75, 0.25)
+            let upper = simd_mix(simd_mix(SIMD3<Float>(0.15 * lateral, -1, 0.1), forward, SIMD3<Float>(repeating: reach)),
+                                 back, SIMD3<Float>(repeating: haul))
+            let lower = simd_mix(forward + SIMD3<Float>(0, 0.25, 0), SIMD3<Float>(-0.1 * lateral, -0.2, 1),
+                                 SIMD3<Float>(repeating: haul))
+            return (upper, lower)
+        case .slimJim:
+            if side == 0 {
+                // Left hand braced high on the door frame.
+                return (SIMD3<Float>(0.2, 0.35, 0.95), SIMD3<Float>(-0.15, 0.55, 0.8))
+            }
+            // Right hand works the strip down the window seal, jiggling.
+            let jiggle = sin(t * 2 * Float.pi * 7) * 0.22
+            let upper = SIMD3<Float>(-0.12, -0.5, 0.85)
+            let lower = SIMD3<Float>(0.05, -0.25 + jiggle, 1)
+            return (upper, lower)
+        }
     }
 
     /// Jumps straight to a steady state (no smoothing) at a given gait phase.

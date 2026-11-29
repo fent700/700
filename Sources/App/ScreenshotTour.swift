@@ -20,6 +20,8 @@ final class ScreenshotTour {
         let setup: (ScreenshotTour.Context) -> Void
         var move = SIMD2<Float>(0, 0)
         var gas = false
+        /// Hold the attack button during the settle.
+        var attack = false
     }
 
     struct Context {
@@ -94,13 +96,69 @@ final class ScreenshotTour {
         list.append(Step(name: "night-cars", settle: 3) { c in
             c.player.debugTeleport(to: SIMD3<Float>(road - 0.5, 0, -14), heading: 0, cameraPitch: -0.14)
         })
+        // People, combat, police, carjacking.
+        list.append(Step(name: "peds-closeup", settle: 2.5) { c in
+            c.world.environment.timeOfDay.setHour(17.9)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 3.4)
+        })
+        list.append(Step(name: "pistol-aim-fire", settle: 1.3, setup: { c in
+            ScreenshotTour.faceNearestPedestrian(c, distance: 7)
+            c.input.pressWeapon()                   // unarmed -> pistol
+        }, attack: true))
+        list.append(Step(name: "gunfire-panic", settle: 2.2, setup: { _ in }, attack: true))
+        list.append(Step(name: "knife-slash", settle: 0.22, setup: { c in
+            c.input.pressWeapon()                   // pistol -> knife
+            ScreenshotTour.faceNearestPedestrian(c, distance: 1.3)
+        }, attack: true))
+        list.append(Step(name: "wanted-police", settle: 7, setup: { c in
+            c.input.pressWeapon()                   // knife -> unarmed
+            c.world.wanted.debugSet(stars: 2)
+        }))
+        list.append(Step(name: "police-arrival", settle: 5) { _ in })
+        list.append(Step(name: "carjack-pull", settle: 1.15) { c in
+            c.world.wanted.debugSet(stars: 0)
+            ScreenshotTour.jackNearestCar(c)
+        })
+        list.append(Step(name: "carjack-drive", settle: 4, setup: { _ in }, move: SIMD2<Float>(0.1, 0), gas: true))
+        list.append(Step(name: "haze-golden-avenue", settle: 3.5) { c in
+            c.world.environment.timeOfDay.setHour(18.35)
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 125), heading: Float.pi, cameraPitch: -0.03)
+        })
+
         list.append(Step(name: "approach-police-car", settle: 2) { c in
             c.world.environment.timeOfDay.setHour(17.8)
             c.player.debugTeleport(to: SIMD3<Float>(14.2, 0.15, -1), heading: Float.pi / 2, cameraPitch: -0.2)
         })
-        list.append(Step(name: "enter-car", settle: 5) { c in c.input.pressInteract() })
+        list.append(Step(name: "slim-jim", settle: 2.4) { c in c.input.pressInteract() })
+        list.append(Step(name: "enter-car", settle: 4) { _ in })
         list.append(Step(name: "driving", settle: 3.5, setup: { _ in }, move: SIMD2<Float>(0.15, 0), gas: true))
         return list
+    }
+
+    /// Puts the player `distance` m from the nearest standing pedestrian, facing them
+    /// from the road side of their sidewalk.
+    private static func faceNearestPedestrian(_ c: Context, distance: Float) {
+        guard let life = c.world.cityLife, let roads = c.world.roads,
+              let i = life.nearestPedestrian(to: c.player.focusPosition, beyond: 1.5),
+              let p = life.pedestrianPosition(i) else { return }
+        let center = roads.blockCenters[roads.nearestBlock(to: SIMD2<Float>(p.x, p.z))]
+        var out = SIMD2<Float>(p.x - center.x, p.z - center.y)
+        out = simd_length(out) > 0.1 ? simd_normalize(out) : SIMD2<Float>(1, 0)
+        let at = SIMD3<Float>(p.x + out.x * distance, 0.15, p.z + out.y * distance)
+        c.player.debugTeleport(to: at, heading: atan2(-out.x, -out.y), cameraPitch: -0.12)
+    }
+
+    /// Stands the player at the nearest AI car's driver door and starts a carjack.
+    private static func jackNearestCar(_ c: Context) {
+        guard let life = c.world.cityLife, let car = life.nearestTrafficCar(to: c.player.focusPosition) else { return }
+        let door = life.driverDoor(ofCar: car)
+        let pose = life.carPose(car)
+        var out = door - pose.position
+        out.y = 0
+        out = simd_length(out) > 0.1 ? simd_normalize(out) : SIMD3<Float>(1, 0, 0)
+        let at = door + out * 1.0
+        c.player.debugTeleport(to: SIMD3<Float>(at.x, 0.05, at.z), heading: atan2(-out.x, -out.z), cameraPitch: -0.14)
+        c.player.debugJack(car: car)
     }
 
     /// Called at the start of every game-loop frame.
@@ -131,6 +189,7 @@ final class ScreenshotTour {
         let step = steps[index]
         context.input.setMove(step.move)
         context.input.setGas(step.gas)
+        context.input.setAttack(step.attack)
         if time - stepStart >= step.settle {
             waitingSince = time
             lastPoll = time

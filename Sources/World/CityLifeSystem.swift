@@ -133,6 +133,8 @@ final class CityLifeSystem {
         case recovering
         /// Walking back to the sidewalk loop.
         case returning
+        /// Running away from gunfire, a fight or a carjacking.
+        case fleeing
     }
 
     private struct Pedestrian {
@@ -167,6 +169,12 @@ final class CityLifeSystem {
         var tumble: Float = 0
         var target = SIMD3<Float>(repeating: 0)
         var targetS: Float = 0
+        // Combat
+        /// Down for good (shot / stabbed): lies where it fell until respawned.
+        var dead = false
+        /// After getting up (or straight away): run from `fleeFrom` for this long.
+        var panic: Float = 0
+        var fleeFrom = SIMD3<Float>(repeating: 0)
     }
 
     /// Something that can hit a pedestrian or shunt a traffic car this frame.
@@ -215,6 +223,10 @@ final class CityLifeSystem {
     private var lifeTime: Float = 0
     private var threats = ContiguousArray<Threat>()
     private var populated = false
+    /// AI cars the player is pulling the driver out of (held still).
+    private var jackedCars = Set<Int>()
+    /// Number of car models the traffic pool cycles through (car i uses model i % count).
+    private var vehicleModelCount = 0
 
     /// Root node of every pooled traffic car (for LOD registration).
     var trafficNodes: [SCNNode] { Array(carNodes) }
@@ -235,6 +247,7 @@ final class CityLifeSystem {
         crosswalkCounts = ContiguousArray(repeating: 0, count: roads.nodeCount * 4)
         threats.reserveCapacity(CityLifeSystem.trafficPoolSize + 8)
 
+        vehicleModelCount = vehicleModels.count
         cars.reserveCapacity(CityLifeSystem.trafficPoolSize)
         carWheels.reserveCapacity(CityLifeSystem.trafficPoolSize * 4)
         let paints = [UIColor(red: 0.85, green: 0.15, blue: 0.2, alpha: 1), UIColor(white: 0.92, alpha: 1),
@@ -357,6 +370,11 @@ final class CityLifeSystem {
                 continue
             }
 
+            if jackedCars.contains(i) {
+                cars[i].speed = 0
+                cars[i].velocity = .zero
+                continue
+            }
             driveCar(i, dt: dt, onFootPlayer: onFootPlayer, vehicles: vehicles)
 
             let offset = cars[i].position - focus
@@ -808,14 +826,15 @@ final class CityLifeSystem {
             pedestrians[i].crossCooldown -= dt
             let moving = stepPedestrian(i, dt: dt, focus: focus)
             let mode = pedestrians[i].mode
-            if mode != .knocked && mode != .recovering {
+            if mode != .knocked && mode != .recovering && !pedestrians[i].dead {
                 _ = reactToThreats(i, vehicles: vehicles)
             }
 
             let position = pedestrians[i].position
             pedestrians[i].onRoad = !roads.isOnBlock(SIMD2<Float>(position.x, position.z))
             let distance = simd_distance(position, focus)
-            if distance > pedestrianDespawnRadius {
+            let expired = pedestrians[i].dead && pedestrians[i].timer > 45 && distance > 25
+            if distance > pedestrianDespawnRadius || expired {
                 if !spawnPedestrian(i, focus: focus, cameraForward: cameraForward,
                                     distance: pedestrianRespawnDistance, preferHidden: true) {
                     parkPedestrian(i)
@@ -842,13 +861,14 @@ final class CityLifeSystem {
             var bob: Float = 0
             if let rig = pedestrianRigs[i], inFrustum || distance <= 14 {
                 // Skinned characters animate everywhere they're drawn (16 joints: cheap).
-                let pace: Float = mode == .evading ? 3 : 1
+                let running = mode == .evading || mode == .fleeing
+                let pace: Float = mode == .evading ? 3 : (mode == .fleeing ? 2.6 : 1)
                 if moving {
                     pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2 * pace)
                         .truncatingRemainder(dividingBy: 2 * Float.pi)
                 }
                 let lying = pedestrians[i].tumble > 0.05
-                let stride: Float = moving && !lying ? (mode == .evading ? 1.55 : 0.75 + 0.2 * pedestrians[i].speed) : 0
+                let stride: Float = moving && !lying ? (running ? 1.55 : 0.75 + 0.2 * pedestrians[i].speed) : 0
                 rig.pose(phase: pedestrians[i].phase, amount: stride, time: lifeTime + Float(i) * 0.7)
                 bob = stride > 0 ? abs(cos(pedestrians[i].phase)) * 0.022 * min(stride, 1.3) : 0
             } else if pedestrianRigs[i] == nil, distance < pedestrianAnimateRadius && inFrustum {
@@ -989,7 +1009,7 @@ final class CityLifeSystem {
             }
             pedestrians[i].position = position
             let sliding = simd_length(SIMD2<Float>(pedestrians[i].velocity.x, pedestrians[i].velocity.z))
-            if landed && pedestrians[i].timer > 2.8 && sliding < 0.2 {
+            if landed && pedestrians[i].timer > 2.8 && sliding < 0.2 && !pedestrians[i].dead {
                 pedestrians[i].mode = .recovering
                 pedestrians[i].velocity = .zero
             }
@@ -999,7 +1019,11 @@ final class CityLifeSystem {
             pedestrians[i].tumble -= dt * (Float.pi / 2) / 0.9
             if pedestrians[i].tumble <= 0 {
                 pedestrians[i].tumble = 0
-                beginReturn(i)
+                if pedestrians[i].panic > 0 {
+                    startFlee(i, from: pedestrians[i].fleeFrom, duration: pedestrians[i].panic)
+                } else {
+                    beginReturn(i)
+                }
             }
             return false
 
@@ -1018,6 +1042,26 @@ final class CityLifeSystem {
             position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
             pedestrians[i].position = position
             turn(i, toward: direction, dt: dt)
+            return true
+
+        case .fleeing:
+            pedestrians[i].timer -= dt
+            var away = pedestrians[i].position - pedestrians[i].fleeFrom
+            away.y = 0
+            let length = simd_length(away)
+            away = length > 0.1 ? away / length : SIMD3<Float>(sin(pedestrians[i].yaw), 0, cos(pedestrians[i].yaw))
+            // A little weave so a crowd doesn't run in lockstep.
+            let weave = sin(pedestrians[i].timer * 1.7 + Float(i)) * 0.35
+            let direction = simd_normalize(away + RoadNetwork.right(of: away) * weave)
+            var position = pedestrians[i].position + direction * 4.6 * dt
+            position = keepOutOfBuildings(position)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            turn(i, toward: direction, dt: dt)
+            if pedestrians[i].timer <= 0 {
+                pedestrians[i].panic = 0
+                beginReturn(i)
+            }
             return true
         }
     }
@@ -1327,6 +1371,9 @@ final class CityLifeSystem {
             pedestrians[i].position = position
             pedestrians[i].pause = 0
             pedestrians[i].tumble = 0
+            pedestrians[i].dead = false
+            pedestrians[i].panic = 0
+            setPedestrianSolid(i, true)
             pedestrians[i].velocity = .zero
             pedestrians[i].onRoad = false
             pedestrians[i].lastSegment = loopSegment(i)
@@ -1585,6 +1632,8 @@ enum Mannequin {
         return material
     }()
 
+    static let bodyCollisionMask = PhysicsCategory.player
+
     /// Kinematic capsule (feet at the node origin) moved with the pedestrian every frame.
     static func makeBody(radius: Float) -> SCNPhysicsBody {
         let capsule = SCNCapsule(capRadius: CGFloat(radius), height: CGFloat(height))
@@ -1592,7 +1641,7 @@ enum Mannequin {
                                     transforms: [NSValue(scnMatrix4: SCNMatrix4MakeTranslation(0, height / 2, 0))])
         let body = SCNPhysicsBody(type: .kinematic, shape: shape)
         body.categoryBitMask = PhysicsCategory.pedestrian
-        body.collisionBitMask = PhysicsCategory.player
+        body.collisionBitMask = bodyCollisionMask
         body.contactTestBitMask = 0
         body.friction = 0
         body.restitution = 0
@@ -1680,5 +1729,198 @@ enum Mannequin {
             geometry.materials = [material]
             return geometry
         }
+    }
+}
+
+// MARK: - Combat and carjacking hooks (render thread)
+
+extension CityLifeSystem {
+    /// The living pedestrian closest to the aim line within `maxDistance` and a cone
+    /// of `coneCos` (cosine of the half-angle) round `direction`.
+    func aimTarget(from origin: SIMD3<Float>, direction: SIMD3<Float>, maxDistance: Float,
+                   coneCos: Float) -> (index: Int, point: SIMD3<Float>)? {
+        var best: (Int, SIMD3<Float>)?
+        var bestScore = Float.greatestFiniteMagnitude
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            let chest = pedestrians[i].position + SIMD3<Float>(0, pedestrians[i].tumble > 0.5 ? 0.25 : 1.25, 0)
+            let offset = chest - origin
+            let distance = simd_length(offset)
+            guard distance > 0.3, distance < maxDistance else { continue }
+            let alignment = simd_dot(offset / distance, direction)
+            guard alignment > coneCos else { continue }
+            // Prefer near the centre line, then near the shooter.
+            let score = (1 - alignment) * 40 + distance * 0.05
+            if score < bestScore {
+                bestScore = score
+                best = (i, chest)
+            }
+        }
+        return best.map { (index: $0.0, point: $0.1) }
+    }
+
+    /// Living pedestrians within `radius` of `point` (witnesses).
+    func pedestrianCount(near point: SIMD3<Float>, radius: Float) -> Int {
+        var count = 0
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            if simd_distance_squared(pedestrians[i].position, point) < radius * radius { count += 1 }
+        }
+        return count
+    }
+
+    /// Position of pedestrian `i` (for effects and the tour).
+    func pedestrianPosition(_ i: Int) -> SIMD3<Float>? {
+        guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active else { return nil }
+        return pedestrians[i].position
+    }
+
+    /// The nearest living, standing pedestrian to `point` (screenshot tour).
+    func nearestPedestrian(to point: SIMD3<Float>, beyond minimum: Float = 0) -> Int? {
+        var best: Int?
+        var bestDistance = Float.greatestFiniteMagnitude
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            guard pedestrians[i].tumble < 0.05 else { continue }
+            let d = simd_distance(pedestrians[i].position, point)
+            if d > minimum && d < bestDistance { bestDistance = d; best = i }
+        }
+        return best
+    }
+
+    /// A hit from the player: knocked down along `direction`; `lethal` keeps them down.
+    func hitPedestrian(_ i: Int, direction: SIMD3<Float>, force: Float, lethal: Bool, from source: SIMD3<Float>) {
+        guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active, !pedestrians[i].dead else { return }
+        endCrossing(i)
+        var flat = SIMD3<Float>(direction.x, 0, direction.z)
+        flat = simd_length(flat) > 1e-3 ? simd_normalize(flat) : SIMD3<Float>(0, 0, 1)
+        pedestrians[i].velocity = flat * force + SIMD3<Float>(0, min(1 + force * 0.25, 2.6), 0)
+        pedestrians[i].tumbleAxis = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), flat))
+        pedestrians[i].mode = .knocked
+        pedestrians[i].timer = 0
+        pedestrians[i].pause = 0
+        pedestrians[i].dead = lethal
+        pedestrians[i].panic = lethal ? 0 : 9
+        pedestrians[i].fleeFrom = source
+        if lethal { setPedestrianSolid(i, false) }
+    }
+
+    /// Everyone within `radius` of `point` (still standing) runs from it.
+    func panic(around point: SIMD3<Float>, radius: Float) {
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            let mode = pedestrians[i].mode
+            guard mode != .knocked, mode != .recovering else { continue }
+            let d = simd_distance(pedestrians[i].position, point)
+            guard d < radius else { continue }
+            if mode == .fleeing {
+                pedestrians[i].timer = max(pedestrians[i].timer, 6)
+                pedestrians[i].fleeFrom = point
+                continue
+            }
+            startFlee(i, from: point, duration: Float.random(in: 7 ... 12, using: &rng))
+        }
+    }
+
+    fileprivate func startFlee(_ i: Int, from point: SIMD3<Float>, duration: Float) {
+        endCrossing(i)
+        pedestrians[i].mode = .fleeing
+        pedestrians[i].fleeFrom = point
+        pedestrians[i].timer = duration
+        pedestrians[i].pause = 0
+        pedestrians[i].speed = max(pedestrians[i].speed, 1.4)
+    }
+
+    /// Dead bodies stop blocking the player; respawned people collide again.
+    fileprivate func setPedestrianSolid(_ i: Int, _ solid: Bool) {
+        guard let body = pedestrianRoots[i].physicsBody else { return }
+        let category = solid ? PhysicsCategory.pedestrian : 0
+        if body.categoryBitMask != category { body.categoryBitMask = category }
+        let collision = solid ? Mannequin.bodyCollisionMask : 0
+        if body.collisionBitMask != collision { body.collisionBitMask = collision }
+    }
+
+    // MARK: Carjacking
+
+    /// Driver's door of AI car `i` (the car faces `forward`; its left side, +X when facing +Z).
+    func driverDoor(ofCar i: Int) -> SIMD3<Float> {
+        let forward = cars[i].forward
+        let left = -RoadNetwork.right(of: forward)
+        var door = cars[i].position + left * (cars[i].halfWidth + 0.45) + forward * 0.25
+        door.y = roads.groundHeight(at: SIMD2<Float>(door.x, door.z))
+        return door
+    }
+
+    /// An AI car (driving, slow or stopped) whose driver's door is within `radius`.
+    func jackableCar(near point: SIMD3<Float>, within radius: Float) -> Int? {
+        var best: Int?
+        var bestDistance = radius
+        for i in 0..<CityLifeSystem.trafficPoolSize where cars[i].active && cars[i].mode == .driving {
+            guard cars[i].speed < 4.5, !jackedCars.contains(i) else { continue }
+            let door = driverDoor(ofCar: i)
+            let d = simd_length(SIMD2<Float>(door.x - point.x, door.z - point.z))
+            if d < bestDistance { bestDistance = d; best = i }
+        }
+        return best
+    }
+
+    /// Stops car `i` where it is until `releaseJackedCar` (the player is pulling the driver out).
+    func holdForJack(_ i: Int) {
+        jackedCars.insert(i)
+        cars[i].speed = 0
+        cars[i].velocity = .zero
+    }
+
+    /// Pose and model of AI car `i` (model index into the vehicle list, paint index).
+    func carPose(_ i: Int) -> (position: SIMD3<Float>, yaw: Float, model: Int) {
+        (cars[i].position, atan2(cars[i].forward.x, cars[i].forward.z), i % max(vehicleModelCount, 1))
+    }
+
+    /// Pulls the driver out of car `i`: a pedestrian appears at the door, is thrown to
+    /// the ground, gets up and runs.
+    func ejectDriver(fromCar i: Int, puller: SIMD3<Float>) {
+        let door = driverDoor(ofCar: i)
+        // A free slot, or the farthest person from the action.
+        var slot = -1
+        var farthest: Float = -1
+        for k in 0..<CityLifeSystem.pedestrianPoolSize {
+            if !pedestrians[k].active { slot = k; break }
+            let d = simd_distance(pedestrians[k].position, door)
+            if d > farthest { farthest = d; slot = k }
+        }
+        guard slot >= 0 else { return }
+        endCrossing(slot)
+        let forward = cars[i].forward
+        let left = -RoadNetwork.right(of: forward)
+        let seat = cars[i].position + left * (cars[i].halfWidth * 0.4) + SIMD3<Float>(0, 0.4, 0)
+        pedestrians[slot].active = true
+        pedestrians[slot].visible = true
+        pedestrians[slot].position = seat
+        pedestrians[slot].yaw = atan2(left.x, left.z)
+        pedestrians[slot].dead = false
+        pedestrians[slot].tumble = 0.4
+        pedestrians[slot].block = roads.nearestBlock(to: SIMD2<Float>(door.x, door.z))
+        pedestrianRoots[slot].isHidden = false
+        setPedestrianSolid(slot, true)
+        hitPedestrian(slot, direction: left - forward * 0.4, force: 3.4, lethal: false, from: puller)
+        pedestrians[slot].velocity.y = 1.6
+    }
+
+    /// The nearest driving AI car to `point` (screenshot tour).
+    func nearestTrafficCar(to point: SIMD3<Float>) -> Int? {
+        var best: Int?
+        var bestDistance = Float.greatestFiniteMagnitude
+        for i in 0..<CityLifeSystem.trafficPoolSize where cars[i].active && cars[i].mode == .driving && !jackedCars.contains(i) {
+            let d = simd_distance(cars[i].position, point)
+            if d < bestDistance { bestDistance = d; best = i }
+        }
+        return best
+    }
+
+    /// The jacked car is now the player's (a drivable copy took its place): drop it from traffic.
+    func releaseJackedCar(_ i: Int) {
+        jackedCars.remove(i)
+        parkCar(i)
+    }
+
+    /// The jack was abandoned: the car drives on.
+    func cancelJack(_ i: Int) {
+        jackedCars.remove(i)
     }
 }

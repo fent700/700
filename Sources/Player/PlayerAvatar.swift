@@ -33,6 +33,14 @@ final class PlayerAvatar {
     /// What the character holds (set by the controller).
     var weapon: CharacterRig.Weapon = .none
     var hasWeapons: Bool { !held.isEmpty }
+    /// One-off upper-body action (punch, slash, carjack pull, slim jim) and its progress.
+    var action: CharacterRig.Action = .none
+    var actionPhase: Float = 0
+    /// Pistol kick (set to 1 on a shot; decays here) and aim pitch.
+    var recoil: Float = 0
+    var aimPitch: Float = 0
+    /// The thin steel strip for breaking into parked cars (shown during `.slimJim`).
+    private var slimJim: SCNNode?
     /// The attached model, bobbed procedurally when it has no walk/run clips.
     private var model: SCNNode?
     private var proceduralWalk = false
@@ -111,6 +119,23 @@ final class PlayerAvatar {
             model.addChildNode(node)
             held.append((kind, node))
         }
+        let strip = SCNNode(geometry: SCNBox(width: 0.028, height: 0.003, length: 0.6, chamferRadius: 0.001))
+        let steel = SCNMaterial()
+        steel.lightingModel = .physicallyBased
+        steel.diffuse.contents = UIColor(white: 0.62, alpha: 1)
+        steel.metalness.contents = 0.9
+        steel.roughness.contents = 0.3
+        strip.geometry?.firstMaterial = steel
+        strip.name = "slimJim"
+        strip.isHidden = true
+        model.addChildNode(strip)
+        slimJim = strip
+    }
+
+    /// World position of the right hand (muzzle / blade origin), if rigged.
+    var rightHandWorldPosition: SIMD3<Float>? {
+        guard let rig, let model else { return nil }
+        return model.presentation.simdConvertPosition(rig.position(of: rig.arms[1].end), to: nil)
     }
 
     /// Drives the locomotion blend (or the procedural walk) and the footstep bob.
@@ -119,8 +144,29 @@ final class PlayerAvatar {
                          isGrounded: isGrounded, deltaTime: deltaTime)
         updateWalkCycle(groundSpeed: groundSpeed, isGrounded: isGrounded, deltaTime: deltaTime)
         guard let rig else { return }
-        rig.update(CharacterRig.Input(speed: groundSpeed, grounded: isGrounded, verticalSpeed: 0,
-                                      lookYaw: look.headYaw + look.spineYaw, weapon: weapon, deltaTime: deltaTime))
+        var rigInput = CharacterRig.Input(speed: groundSpeed, grounded: isGrounded, verticalSpeed: 0,
+                                          lookYaw: look.headYaw + look.spineYaw, weapon: weapon, deltaTime: deltaTime)
+        rigInput.action = action
+        rigInput.actionPhase = actionPhase
+        rigInput.recoil = recoil
+        rigInput.aimPitch = aimPitch
+        rig.update(rigInput)
+        recoil *= exp(-deltaTime * 11)
+        if let slimJim {
+            let working = action == .slimJim
+            if slimJim.isHidden == working { slimJim.isHidden = !working }
+            if working {
+                let hand = rig.position(of: rig.arms[1].end)
+                let elbow = rig.position(of: rig.arms[1].mid)
+                let forearm = simd_normalize(hand - elbow + SIMD3<Float>(0, 0, 1e-5))
+                // Gripped at the top, the strip runs down from the fist into the door seal.
+                let down = simd_normalize(forearm * 0.35 + SIMD3<Float>(0, -1, 0))
+                slimJim.simdPosition = hand + forearm * 0.06 + down * 0.26
+                var side = simd_cross(forearm, down)
+                side = simd_length(side) > 1e-3 ? simd_normalize(side) : SIMD3<Float>(1, 0, 0)
+                slimJim.simdOrientation = simd_quatf(simd_float3x3(side, simd_cross(down, side), down))
+            }
+        }
         if !held.isEmpty {
             let hand = rig.position(of: rig.arms[1].end)
             let elbow = rig.position(of: rig.arms[1].mid)

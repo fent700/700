@@ -19,6 +19,9 @@ struct InputSnapshot {
     var interactPressed = false
     /// Cycle the held weapon (unarmed → pistol → knife).
     var weaponPressed = false
+    /// Attack button: held (pistol aim / fire) and the press itself (melee swing).
+    var attackHeld = false
+    var attackPressed = false
 }
 
 /// Thread-safe bridge between the HUD (main thread) and the game loop
@@ -38,6 +41,12 @@ final class InputState {
     func pressJump() { lock.withLock { current.jumpPressed = true } }
     func pressInteract() { lock.withLock { current.interactPressed = true } }
     func pressWeapon() { lock.withLock { current.weaponPressed = true } }
+    func setAttack(_ isHeld: Bool) {
+        lock.withLock {
+            if isHeld && !current.attackHeld { current.attackPressed = true }
+            current.attackHeld = isHeld
+        }
+    }
 
     // MARK: Game side (render thread)
 
@@ -49,6 +58,7 @@ final class InputState {
             current.jumpPressed = false
             current.interactPressed = false
             current.weaponPressed = false
+            current.attackPressed = false
             return snapshot
         }
     }

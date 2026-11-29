@@ -32,6 +32,15 @@ final class VehicleController: Drivable {
 
     var input = VehicleInput()
     var isOccupied = false
+    var isLocked = true
+    /// A VCPD cruiser from the police pool (always "occupied" by its crew).
+    var isPolice = false
+    private var alarmTime: Float = 0
+    private var alarmClock: Float = 0
+    private var alarmLights: SCNNode?
+    private var sirenOn = false
+    private var sirenClock: Float = 0
+    private var sirenBar: (node: SCNNode, red: SCNNode, blue: SCNNode, light: SCNLight)?
     private(set) var speedKmh: Float = 0
     /// Chassis-origin height that puts the wheels just above flat ground.
     let spawnHeight: Float
@@ -167,8 +176,100 @@ final class VehicleController: Drivable {
 
     // MARK: - Update (render thread, before physics)
 
+    func triggerAlarm(duration: Float) {
+        alarmTime = max(alarmTime, duration)
+        if alarmLights == nil {
+            // Four amber corner lamps plus one small light that pulses with them.
+            let lamps = SCNNode()
+            lamps.name = "alarm"
+            let amber = SCNMaterial()
+            amber.lightingModel = .constant
+            amber.diffuse.contents = UIColor(red: 1, green: 0.55, blue: 0.05, alpha: 1)
+            amber.emission.contents = UIColor(red: 1, green: 0.55, blue: 0.05, alpha: 1)
+            let size = spec.bodySize
+            for (x, z) in [(Float(1), Float(1)), (-1, 1), (1, -1), (-1, -1)] {
+                let lamp = SCNNode(geometry: SCNSphere(radius: 0.07))
+                lamp.geometry?.firstMaterial = amber
+                lamp.simdPosition = SIMD3<Float>(x * (size.x / 2 - 0.1), size.y * 0.55, z * (size.z / 2 - 0.05))
+                lamp.castsShadow = false
+                lamps.addChildNode(lamp)
+            }
+            let glow = SCNLight()
+            glow.type = .omni
+            glow.color = UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1)
+            glow.intensity = 900
+            glow.attenuationStartDistance = 0.5
+            glow.attenuationEndDistance = 7
+            glow.castsShadow = false
+            lamps.light = glow
+            lamps.isHidden = true
+            node.addChildNode(lamps)
+            alarmLights = lamps
+        }
+    }
+
+    func setSiren(_ on: Bool) {
+        sirenOn = on
+        if on, sirenBar == nil {
+            let bar = SCNNode()
+            bar.name = "siren"
+            func lamp(_ color: UIColor, x: Float) -> SCNNode {
+                let material = SCNMaterial()
+                material.lightingModel = .constant
+                material.diffuse.contents = color
+                material.emission.contents = color
+                let lens = SCNNode(geometry: SCNBox(width: 0.42, height: 0.09, length: 0.16, chamferRadius: 0.03))
+                lens.geometry?.firstMaterial = material
+                lens.simdPosition = SIMD3<Float>(x, 0, 0)
+                lens.castsShadow = false
+                bar.addChildNode(lens)
+                return lens
+            }
+            let red = lamp(UIColor(red: 1, green: 0.05, blue: 0.08, alpha: 1), x: 0.24)
+            let blue = lamp(UIColor(red: 0.1, green: 0.25, blue: 1, alpha: 1), x: -0.24)
+            let light = SCNLight()
+            light.type = .omni
+            light.intensity = 1600
+            light.attenuationStartDistance = 1
+            light.attenuationEndDistance = 14
+            light.castsShadow = false
+            bar.light = light
+            let size = spec.bodySize
+            bar.simdPosition = SIMD3<Float>(0, size.y + 0.95, -0.1)
+            node.addChildNode(bar)
+            sirenBar = (bar, red, blue, light)
+        }
+        sirenBar?.node.isHidden = !on
+    }
+
+    /// Alarm hazards and the police light bar.
+    private func updateLights(_ dt: Float) {
+        if let lamps = alarmLights {
+            if alarmTime > 0 {
+                alarmTime -= dt
+                alarmClock += dt
+                let on = alarmTime > 0 && alarmClock.truncatingRemainder(dividingBy: 0.7) < 0.35
+                if lamps.isHidden == on { lamps.isHidden = !on }
+            } else if !lamps.isHidden {
+                lamps.isHidden = true
+            }
+        }
+        if sirenOn, let bar = sirenBar {
+            sirenClock += dt
+            // Red / blue alternate in double flashes.
+            let cycle = sirenClock.truncatingRemainder(dividingBy: 0.6)
+            let redOn = cycle < 0.3 && cycle.truncatingRemainder(dividingBy: 0.15) < 0.09
+            let blueOn = cycle >= 0.3 && cycle.truncatingRemainder(dividingBy: 0.15) < 0.09
+            if bar.red.isHidden == redOn { bar.red.isHidden = !redOn }
+            if bar.blue.isHidden == blueOn { bar.blue.isHidden = !blueOn }
+            bar.light.color = redOn ? UIColor(red: 1, green: 0.1, blue: 0.1, alpha: 1)
+                : (blueOn ? UIColor(red: 0.15, green: 0.3, blue: 1, alpha: 1) : UIColor.black)
+        }
+    }
+
     func update(deltaTime: TimeInterval) {
         let dt = Float(deltaTime)
+        updateLights(dt)
         guard dt > 0, let body = node.physicsBody else { return }
 
         let presentation = node.presentation

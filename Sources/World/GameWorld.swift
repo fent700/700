@@ -22,6 +22,17 @@ final class GameWorld {
     var sun: SCNNode { environment.sun }
     private let lodLibrary: LODLibrary?
 
+    /// Wanted level and the player's attacks (see `WantedSystem`, `CombatSystem`).
+    let wanted: WantedSystem
+    let combat: CombatSystem
+    /// VCPD cruisers chasing a wanted player (nil without a police model or roads).
+    private(set) var police: PoliceDispatch?
+    /// Spec and model for each loaded car, in the order traffic cycles through them
+    /// (traffic car i uses entry i % count), so a jacked car becomes the same car.
+    private let vehicleCatalog: [(spec: VehicleSpec, model: VehicleModelAsset?)]
+    /// Drivable copies made from jacked traffic, reused per model.
+    private var jackedVehicles: [Int: [VehicleController]] = [:]
+
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
     private var minimapHeadingReady = false
@@ -118,6 +129,10 @@ final class GameWorld {
         self.testBlock = testBlock
         self.cityDrawCalls = assets.city?.drawCallEstimate ?? 0
         self.water = assets.city?.water
+        self.vehicleCatalog = assets.vehicles.map { ($0.spec, $0.model) }
+        let wanted = WantedSystem()
+        self.wanted = wanted
+        self.combat = CombatSystem(scene: scene, cityLife: cityLife, wanted: wanted)
 
         if assets.vehicles.isEmpty {
             spawnVehicle(spec: .testCompact, model: nil, at: SIMD3<Float>(16.1, 0, 0), yaw: Float.pi)
@@ -126,6 +141,78 @@ final class GameWorld {
                 spawnVehicle(spec: vehicle.spec, model: vehicle.model, at: vehicle.spawnPosition, yaw: vehicle.spawnYaw)
             }
         }
+        if roads != nil, let cop = assets.vehicles.first(where: GameWorld.isPoliceCar) {
+            police = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
+        }
+    }
+
+    private static func isPoliceCar(_ vehicle: LoadedVehicle) -> Bool {
+        let name = (vehicle.spec.displayName + " " + (vehicle.spec.modelFileName ?? "")).lowercased()
+        return name.contains("police") || name.contains("vcpd")
+    }
+
+    // MARK: - Carjacking, police pool
+
+    /// Swaps AI car `index` for a drivable copy at the same spot (the traffic car
+    /// is parked out of the scene first so the two never overlap).
+    func claimTrafficCar(_ index: Int) -> VehicleController? {
+        guard let life = cityLife else { return nil }
+        let pose = life.carPose(index)
+        life.releaseJackedCar(index)
+        guard !vehicleCatalog.isEmpty else { return nil }
+        let model = pose.model % vehicleCatalog.count
+        let entry = vehicleCatalog[model]
+        var pool = jackedVehicles[model] ?? []
+        let car: VehicleController
+        // Reuse a copy the player left behind if it's out of the way, else make one (≤ 2 per model).
+        if let idle = pool.first(where: { !$0.isOccupied && simd_distance($0.worldPosition, pose.position) > 30 }),
+           pool.count >= 2 {
+            car = idle
+            unstash(car, at: pose.position, yaw: pose.yaw)
+        } else {
+            car = spawnVehicle(spec: entry.spec, model: entry.model, at: pose.position, yaw: pose.yaw)
+            pool.append(car)
+            jackedVehicles[model] = pool
+        }
+        car.isLocked = false
+        print("[Jack] car \(index) -> drivable \(entry.spec.displayName)")
+        return car
+    }
+
+    /// Wanted level, police and attack effects (render thread, after the player's update).
+    func updateCrime(deltaTime: TimeInterval, player: PlayerController) {
+        let dt = Float(deltaTime)
+        wanted.update(deltaTime: dt)
+        combat.update(deltaTime: dt)
+        police?.update(deltaTime: dt, wanted: wanted, player: player.focusPosition, cameraForward: lastCameraForward,
+                       onFoot: player.controlMode == .onFoot, stillOnFoot: player.isStandingStill) { [weak player] in
+            self.wanted.busted()
+            self.police?.standDownAll()
+            player?.busted()
+        }
+    }
+
+    /// Takes a car out of the scene and the physics world (pooled police cars).
+    func stash(_ vehicle: VehicleController) {
+        guard vehicle.node.parent != nil else { return }
+        scene.physicsWorld.removeBehavior(vehicle.physicsVehicle)
+        vehicle.node.removeFromParentNode()
+        vehicle.isOccupied = true          // not enterable while away
+    }
+
+    /// Puts a stashed (or any) car back at `position`, at rest.
+    func unstash(_ vehicle: VehicleController, at position: SIMD3<Float>, yaw: Float) {
+        vehicle.node.simdPosition = SIMD3<Float>(position.x, max(position.y, 0) + vehicle.spawnHeight, position.z)
+        vehicle.node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        vehicle.node.physicsBody?.velocity = SCNVector3Zero
+        vehicle.node.physicsBody?.angularVelocity = SCNVector4Zero
+        vehicle.input = .neutral
+        if vehicle.node.parent == nil {
+            scene.rootNode.addChildNode(vehicle.node)
+            scene.physicsWorld.addBehavior(vehicle.physicsVehicle)
+        }
+        vehicle.node.physicsBody?.resetTransform()
+        vehicle.isOccupied = vehicle.isPolice
     }
 
     // MARK: - Vehicles

@@ -31,13 +31,28 @@ struct HUDView: View {
                 HStack(alignment: .top) {
                     Spacer()
                     if model.loading == nil {
-                        MinimapView(feed: minimap)
+                        VStack(alignment: .trailing, spacing: 6) {
+                            MinimapView(feed: minimap)
+                            WantedStars(stars: snapshot.wantedStars, searching: snapshot.wantedSearching)
+                        }
                     }
                 }
                 Spacer()
             }
             .padding(12)
             .allowsHitTesting(false)
+
+            if snapshot.aiming {
+                Reticle().allowsHitTesting(false)
+            }
+            if snapshot.busted {
+                Text("BUSTED")
+                    .font(.system(size: 64, weight: .black, design: .serif))
+                    .italic()
+                    .foregroundStyle(Color.white)
+                    .shadow(color: .black.opacity(0.85), radius: 6)
+                    .allowsHitTesting(false)
+            }
 
             // Debug readout: its own layer so it can take a tap (collapse / expand).
             VStack {
@@ -94,8 +109,7 @@ private struct ActionCluster: View {
                     }
                 }
                 if let interactPrompt {
-                    PressButton(title: interactPrompt,
-                                glyph: .symbol(mode == .driving ? "figure.walk" : "car.fill"), diameter: 64) {
+                    PressButton(title: interactPrompt, glyph: .symbol(interactSymbol(interactPrompt)), diameter: 64) {
                         input.pressInteract()
                     }
                 }
@@ -104,6 +118,9 @@ private struct ActionCluster: View {
             switch mode {
             case .onFoot:
                 HStack(alignment: .bottom, spacing: 16) {
+                    HoldButton(title: weapon == 1 ? "Aim and fire" : "Attack", glyph: attackGlyph, diameter: 70) {
+                        input.setAttack($0)
+                    }
                     HoldButton(title: "Sprint", glyph: .symbol("figure.run"), diameter: 70) {
                         input.setSprint($0)
                     }
@@ -124,6 +141,23 @@ private struct ActionCluster: View {
                     }
                 }
             }
+        }
+    }
+
+    private func interactSymbol(_ prompt: String) -> String {
+        switch prompt {
+        case "Exit": return "figure.walk"
+        case "Break in": return "lock.open.fill"
+        case "Jack": return "figure.wrestling"
+        default: return "car.fill"
+        }
+    }
+
+    private var attackGlyph: HUDGlyph {
+        switch weapon {
+        case 1: return .symbol("scope")
+        case 2: return .knife
+        default: return .symbol("figure.boxing")
         }
     }
 
@@ -249,5 +283,39 @@ private struct LoadingOverlay: View {
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
+    }
+}
+
+/// Wanted level under the minimap: white stars, dimmed empty slots, a slow
+/// pulse while the police search for you.
+private struct WantedStars: View {
+    let stars: Int
+    let searching: Bool
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<5, id: \.self) { k in
+                Image(systemName: k < stars ? "star.fill" : "star")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(k < stars ? 1 : 0.28))
+            }
+        }
+        .shadow(color: .black.opacity(0.7), radius: 2)
+        .opacity(stars == 0 ? 0 : (searching && pulse ? 0.35 : 1))
+        .animation(.easeInOut(duration: 0.45).repeatForever(autoreverses: true), value: pulse)
+        .onAppear { pulse = true }
+        .accessibilityLabel("Wanted level \(stars) of 5")
+    }
+}
+
+/// Small centre reticle while the pistol is raised.
+private struct Reticle: View {
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5).frame(width: 22, height: 22)
+            Circle().fill(Color.white).frame(width: 3, height: 3)
+        }
+        .shadow(color: .black.opacity(0.6), radius: 1.5)
     }
 }

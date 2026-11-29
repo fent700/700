@@ -25,7 +25,8 @@ final class VehicleSystem {
         var best: (any Drivable)?
         var bestDistance = radius
 
-        for vehicle in vehicles where !vehicle.isOccupied && abs(vehicle.speedKmh) <= maxSpeedKmh {
+        for vehicle in vehicles where !vehicle.isOccupied && abs(vehicle.speedKmh) <= maxSpeedKmh
+            && vehicle.node.parent != nil {
             for door in vehicle.doorWorldPositions() {
                 let dx = door.x - point.x
                 let dz = door.z - point.z

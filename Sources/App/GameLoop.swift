@@ -62,6 +62,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         }
         let frameInput = input?.consume() ?? InputSnapshot()
         player?.update(deltaTime: deltaTime, input: frameInput)
+        if let player { world?.updateCrime(deltaTime: deltaTime, player: player) }
         world?.update(deltaTime: deltaTime)
     }
 
@@ -79,7 +80,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         // Cheap early-out: only build a snapshot (strings and all) when it may be sent.
         let mode = player.controlMode
         if time - lastPublishTime < hudPublishInterval, mode == lastPublished.mode,
-           player.interactPrompt == lastPublished.interactPrompt, player.weapon == lastPublished.weapon { return }
+           player.interactPrompt == lastPublished.interactPrompt, player.weapon == lastPublished.weapon,
+           player.isAiming == lastPublished.aiming, (world?.wanted.stars ?? 0) == lastPublished.wantedStars { return }
 
         if time - lastMemorySampleTime >= 1 {
             memoryMB = MemoryUsage.footprintMB()
@@ -90,6 +92,10 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    interactPrompt: player.interactPrompt,
                                    weapon: player.weapon,
                                    hasWeapons: player.hasWeapons,
+                                   wantedStars: world?.wanted.stars ?? 0,
+                                   wantedSearching: world?.wanted.isSearching ?? false,
+                                   busted: (world?.wanted.bustedTime ?? 0) > 0,
+                                   aiming: player.isAiming,
                                    speedKmh: Int(abs(player.vehicleSpeedKmh).rounded()),
                                    fps: frameRate.fps,
                                    memoryMB: memoryMB,
@@ -105,6 +111,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         // Mode / prompt changes go out immediately; numbers are throttled.
         let isUrgent = snapshot.mode != lastPublished.mode
             || snapshot.interactPrompt != lastPublished.interactPrompt
+            || snapshot.aiming != lastPublished.aiming || snapshot.wantedStars != lastPublished.wantedStars
+            || snapshot.busted != lastPublished.busted
         guard snapshot != lastPublished,
               isUrgent || time - lastPublishTime >= hudPublishInterval else { return }
 
