@@ -53,7 +53,7 @@ extension GameWorld {
             }
         }
         // Weak points: a front tyre on each police cruiser within 30 m.
-        for car in vehicles.vehicles where car.isPolice && car.node.parent != nil && !car.isPunctured {
+        for case let car as VehicleController in vehicles.vehicles where car.isPolice && car.node.parent != nil && !car.isPunctured {
             let distance = simd_distance(car.worldPosition, origin)
             guard distance < 30 else { continue }
             let wheels = car.physicsVehicle.wheels.prefix(2).map { $0.node.presentation.simdWorldPosition }

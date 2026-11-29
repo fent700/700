@@ -168,7 +168,9 @@ final class GameWorld {
             guard let self else { return false }
             var current: SCNNode? = node
             while let n = current {
-                if self.vehicles.vehicles.contains(where: { $0.isPolice && $0.node === n }) { return true }
+                if self.vehicles.vehicles.contains(where: { ($0 as? VehicleController)?.isPolice == true && $0.node === n }) {
+                    return true
+                }
                 current = n.parent
             }
             return false
@@ -369,7 +371,8 @@ final class GameWorld {
             }
             cityLife?.writeBlips(to: minimap)
             let driven = player.drivenVehicle
-            for vehicle in vehicles.vehicles where vehicle !== driven && vehicle.node.parent != nil && !vehicle.isPolice {
+            for vehicle in vehicles.vehicles where vehicle !== driven && vehicle.node.parent != nil
+                && (vehicle as? VehicleController)?.isPolice != true {
                 minimap.add(vehicle.worldPosition, heading: vehicle.forwardDirection, kind: .parkedCar)
             }
         }
