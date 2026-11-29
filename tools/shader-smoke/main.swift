@@ -308,28 +308,62 @@ let plain = render(lookTowardSun: false)
 let towardSun = render(lookTowardSun: true)
 
 // Wet-road screen-space reflections: the SCNTechnique the game puts on its renderer
-// (functions from default.metallib next to this binary).
-if let technique = WetReflections.makeTechnique() {
+// (functions from default.metallib next to this binary). The camera reaches the
+// shader as technique values; check which binding SceneKit honours.
+func renderSSR(_ technique: SCNTechnique, binding: WetReflections.Binding) -> CGImage? {
+    let (scene, cameraNode) = makeScene(lookTowardSun: false)
+    renderer.scene = scene
+    renderer.pointOfView = cameraNode
     renderer.technique = technique
-    let reflected = render(lookTowardSun: false)
-    renderer.technique = nil
-    write(reflected, "smoke-ssr.png")
-    let change = compare("SSR vs none", plain, reflected)
-    let plainNoAA = render(lookTowardSun: false, antialiasing: .none)
-    renderer.technique = technique
-    let reflectedNoAA = render(lookTowardSun: false, antialiasing: .none)
-    _ = compare("SSR vs none (no MSAA)", plainNoAA, reflectedNoAA)
-    write(reflectedNoAA, "smoke-ssr-noaa.png")
-    for (aa, label) in [(SCNAntialiasingMode.multisampling4X, "msaa"), (.none, "noaa")] {
-        renderer.technique = WetReflections.makeTechnique(debug: true)
-        write(render(lookTowardSun: false, antialiasing: aa), "smoke-ssr-debug-\(label).png")
+    var image: NSImage?
+    for frame in 0..<4 {
+        WetReflections.update(technique, camera: cameraNode, viewport: size, binding: binding)
+        image = renderer.snapshot(atTime: TimeInterval(frame) / 30, with: size, antialiasingMode: .multisampling4X)
     }
     renderer.technique = nil
-    if change < 0.05 { print("WARNING: the SSR technique changed nothing") }
-    if change > 25 { print("ERROR: the SSR technique wrecked the frame (mean \(change) / 255)") }
-} else {
-    print("ERROR: SceneKit rejected the SSR technique definition")
+    return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 }
+var workingBinding: WetReflections.Binding?
+for binding in WetReflections.Binding.allCases {
+    guard let debugTechnique = WetReflections.makeTechnique(debug: true, binding: binding) else {
+        print("WARNING: SceneKit rejected the SSR debug technique (\(binding.rawValue))")
+        continue
+    }
+    let image = renderSSR(debugTechnique, binding: binding)
+    write(image, "smoke-ssr-debug-\(binding.rawValue).png")
+    if let image {
+        let px = rgba(image)
+        var top = SIMD3<Double>(repeating: 0), ground = SIMD2<Double>(repeating: 0), count = 0, groundCount = 0
+        for y in 0..<image.height {
+            for x in stride(from: 0, to: image.width, by: 4) {
+                let i = (y * image.width + x) * 4
+                if y < image.height / 4 - 4 {
+                    top += SIMD3<Double>(Double(px[i]), Double(px[i + 1]), Double(px[i + 2])); count += 1
+                } else if y > image.height * 3 / 4 {
+                    ground += SIMD2<Double>(Double(px[i + 1]), Double(px[i + 2])); groundCount += 1
+                }
+            }
+        }
+        top /= Double(max(count, 1)); ground /= Double(max(groundCount, 1))
+        print(String(format: "SSR binding %@: camera values RGB %.0f/%.0f/%.0f, near-ground mask finite %.0f infinite %.0f",
+                     binding.rawValue, top.x, top.y, top.z, ground.x, ground.y))
+        if workingBinding == nil && top.x > 20 { workingBinding = binding }
+    }
+}
+if let binding = workingBinding {
+    print("SSR binding that works: \(binding.rawValue)\(binding == WetReflections.binding ? "" : " (the game uses \(WetReflections.binding.rawValue)!)")")
+    if binding != WetReflections.binding { print("ERROR: WetReflections.binding must be .\(binding.rawValue)") }
+    if let technique = WetReflections.makeTechnique(binding: binding) {
+        let reflected = renderSSR(technique, binding: binding)
+        write(reflected, "smoke-ssr.png")
+        let change = compare("SSR vs none", plain, reflected)
+        if change < 0.05 { print("WARNING: the SSR technique changed nothing") }
+        if change > 25 { print("ERROR: the SSR technique wrecked the frame (mean \(change) / 255)") }
+    }
+} else {
+    print("ERROR: no technique binding delivered the camera to the SSR shader")
+}
+
 let filmic = ColorGrading.filmic()
 let graded = grade(plain, table: filmic)
 write(plain, "smoke-no-grade.png")

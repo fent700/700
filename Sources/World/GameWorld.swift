@@ -190,6 +190,9 @@ final class GameWorld {
         let cameraPosition = camera.simdWorldPosition
         let viewport = renderer?.currentViewport.size ?? .zero
         updateLightShafts(camera: camera, viewport: viewport)
+        if let technique = (renderer as? SCNTechniqueSupport)?.technique {
+            WetReflections.update(technique, camera: camera, viewport: viewport)
+        }
         if let lens = camera.camera, abs(ambientOcclusion - appliedAmbientOcclusion) > 0.001 {
             appliedAmbientOcclusion = ambientOcclusion
             lens.screenSpaceAmbientOcclusionIntensity = CGFloat(ambientOcclusion)

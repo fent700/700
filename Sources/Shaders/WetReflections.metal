@@ -44,21 +44,30 @@ static float gda_ssr_noise(float2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// View-space position from a depth sample, straight from the perspective
-// projection's terms. SceneKit's depth buffer is reversed (near 1, far / sky 0)
-// while scn_frame.projectionTransform is the conventional matrix (P[3][2] < 0):
-// a reversed depth d equals 1 - the conventional one.
-static float3 gda_ssr_view(float2 uv, float depth, float4x4 P) {
+// SceneKit doesn't fill scn_frame in DRAW_QUAD technique passes, so the camera
+// comes in as technique values (WetReflections.update, every frame):
+// gdaView / gdaInverseView (world <-> view) and gdaLens = (P00, P11, zNear, zFar).
+// The depth buffer is reversed (near 1, far / sky 0).
+static float gda_ssr_linear(float depth, float4 lens) {
+    float n = lens.z, f = lens.w;
+    return n * f / (depth * (n - f) - n);              // view-space z (negative)
+}
+
+static float3 gda_ssr_view(float2 uv, float depth, float4 lens) {
+    float z = gda_ssr_linear(depth, lens);
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float d = P[3][2] < 0.0 ? 1.0 - depth : depth;
-    float z = -P[3][2] / (d + P[2][2]);
-    float x = -z * (ndc.x + P[2][0]) / P[0][0];
-    float y = -z * (ndc.y + P[2][1]) / P[1][1];
-    return float3(x, y, z);
+    return float3(-z * ndc.x / lens.x, -z * ndc.y / lens.y, z);
+}
+
+static float2 gda_ssr_project(float3 p, float4 lens) {
+    float2 ndc = float2(lens.x * p.x, lens.y * p.y) / -p.z;
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
 
 fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
-                             constant SCNSceneBuffer& scn_frame [[buffer(0)]],
+                             constant float4x4& gdaView [[buffer(1)]],
+                             constant float4x4& gdaInverseView [[buffer(2)]],
+                             constant float4& gdaLens [[buffer(3)]],
                              texture2d<float, access::sample> colorSampler [[texture(0)]],
                              depth2d<float, access::sample> depthSampler [[texture(1)]]) {
     constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
@@ -67,8 +76,9 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     float2 uv = in.uv;
     float depth = depthSampler.sample(point, uv);
     if (depth <= 0.0 || depth >= 1.0) { return half4(0.0); }
-    float3 view = gda_ssr_view(uv, depth, scn_frame.projectionTransform);
-    float3 world = (scn_frame.inverseViewTransform * float4(view, 1.0)).xyz;
+    if (gdaLens.x <= 0.0) { return half4(0.0); }
+    float3 view = gda_ssr_view(uv, depth, gdaLens);
+    float3 world = (gdaInverseView * float4(view, 1.0)).xyz;
     if (any(isnan(world)) || any(isinf(world))) { return half4(0.0); }
 
     // Streets only: inside the city square the only surfaces this low are the
@@ -80,11 +90,9 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
 
     // Up-facing check from neighbouring depths (skips shoe soles, tyre walls).
     float2 texel = float2(1.0 / float(depthSampler.get_width()), 1.0 / float(depthSampler.get_height()));
-    float3 viewX = gda_ssr_view(uv + float2(texel.x * 2.0, 0.0), depthSampler.sample(point, uv + float2(texel.x * 2.0, 0.0)),
-                                scn_frame.projectionTransform);
-    float3 viewY = gda_ssr_view(uv + float2(0.0, texel.y * 2.0), depthSampler.sample(point, uv + float2(0.0, texel.y * 2.0)),
-                                scn_frame.projectionTransform);
-    float3 upView = normalize((scn_frame.viewTransform * float4(0.0, 1.0, 0.0, 0.0)).xyz);
+    float3 viewX = gda_ssr_view(uv + float2(texel.x * 2.0, 0.0), depthSampler.sample(point, uv + float2(texel.x * 2.0, 0.0)), gdaLens);
+    float3 viewY = gda_ssr_view(uv + float2(0.0, texel.y * 2.0), depthSampler.sample(point, uv + float2(0.0, texel.y * 2.0)), gdaLens);
+    float3 upView = normalize((gdaView * float4(0.0, 1.0, 0.0, 0.0)).xyz);
     float3 faceNormal = normalize(cross(viewY - view, viewX - view));
     if (abs(dot(faceNormal, upView)) < 0.85) { return half4(0.0); }
 
@@ -110,13 +118,11 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     float2 hitUV = float2(0.0);
     for (int i = 0; i < 18; i++) {
         float3 p = view + R * t;
-        float4 clip = scn_frame.projectionTransform * float4(p, 1.0);
-        if (clip.w <= 0.0) { break; }
-        float2 ndc = clip.xy / clip.w;
-        float2 suv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (p.z >= -0.05) { break; }
+        float2 suv = gda_ssr_project(p, gdaLens);
         if (any(suv < 0.0) || any(suv > 1.0)) { break; }
         float sceneDepth = depthSampler.sample(point, suv);
-        float sceneZ = gda_ssr_view(suv, sceneDepth, scn_frame.projectionTransform).z;
+        float sceneZ = gda_ssr_linear(sceneDepth, gdaLens);
         float behind = sceneZ - p.z; // > 0: the ray passed behind the visible surface
         if (behind > 0.0 && behind < 0.35 + 0.05 * t) {
             // Refine between the last miss and this step.
@@ -124,17 +130,12 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
             for (int k = 0; k < 5; k++) {
                 float mid = 0.5 * (lo + hi);
                 float3 q = view + R * mid;
-                float4 qc = scn_frame.projectionTransform * float4(q, 1.0);
-                float2 qn = qc.xy / qc.w;
-                float2 quv = float2(qn.x * 0.5 + 0.5, 0.5 - qn.y * 0.5);
-                float qz = gda_ssr_view(quv, depthSampler.sample(point, quv), scn_frame.projectionTransform).z;
+                float2 quv = gda_ssr_project(q, gdaLens);
+                float qz = gda_ssr_linear(depthSampler.sample(point, quv), gdaLens);
                 if (qz - q.z > 0.0) { hi = mid; } else { lo = mid; }
             }
             hitT = hi;
-            float3 h = view + R * hi;
-            float4 hc = scn_frame.projectionTransform * float4(h, 1.0);
-            float2 hn = hc.xy / hc.w;
-            hitUV = float2(hn.x * 0.5 + 0.5, 0.5 - hn.y * 0.5);
+            hitUV = gda_ssr_project(view + R * hi, gdaLens);
             break;
         }
         previousT = t;
@@ -143,7 +144,7 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     if (hitT < 0.0) { return half4(0.0); }
 
     // The road itself is never a valid hit (rays leave it upward).
-    float3 hitWorld = (scn_frame.inverseViewTransform * float4(view + R * hitT, 1.0)).xyz;
+    float3 hitWorld = (gdaInverseView * float4(view + R * hitT, 1.0)).xyz;
     if (hitWorld.y < 0.05) { return half4(0.0); }
 
     float2 edge = min(hitUV, 1.0 - hitUV);
@@ -163,24 +164,31 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     return half4(half3(scene.rgb * (1.0 - reflection.a) + reflection.rgb), half(scene.a));
 }
 
-// Debug views for tools/shader-smoke (not used by the game):
-// R = raw depth, G = world height band (0 at y = 0, 1 at y >= 2 m), B = ground test passed.
+// Debug view for tools/shader-smoke (not used by the game). Top quarter: the
+// camera values arrived (R = P00 / 4, G = zNear * 10, B = camera height / 4).
+// Below: R = raw depth, G = ground mask with the finite-far depth model,
+// B = ground mask assuming infinite-far reversed depth.
 fragment half4 gda_ssr_debug(GdaQuadOut in [[stage_in]],
-                             constant SCNSceneBuffer& scn_frame [[buffer(0)]],
+                             constant float4x4& gdaView [[buffer(1)]],
+                             constant float4x4& gdaInverseView [[buffer(2)]],
+                             constant float4& gdaLens [[buffer(3)]],
                              texture2d<float, access::sample> colorSampler [[texture(0)]],
                              depth2d<float, access::sample> depthSampler [[texture(1)]]) {
     constexpr sampler point(coord::normalized, filter::nearest, address::clamp_to_edge);
-    float depth = depthSampler.sample(point, in.uv);
-    float3 view = gda_ssr_view(in.uv, depth, scn_frame.projectionTransform);
-    float3 world = (scn_frame.inverseViewTransform * float4(view, 1.0)).xyz;
-    float ground = (world.y <= 0.06 && world.y > -0.2) ? 1.0 : 0.0;
     if (in.uv.y < 0.25) {
-        // Top quarter: what scn_frame holds here (all black = not bound in quad passes).
-        float4x4 P = scn_frame.projectionTransform;
-        return half4(half(saturate(abs(P[0][0]) / 4.0)), half(saturate(abs(P[3][2]))),
-                     half(saturate(abs(scn_frame.inverseViewTransform[3][1]) / 4.0)), 1.0h);
+        return half4(half(saturate(gdaLens.x / 4.0)), half(saturate(gdaLens.z * 10.0)),
+                     half(saturate(gdaInverseView[3][1] / 4.0)), 1.0h);
     }
-    return half4(half(depth), half(saturate(world.y * 0.5)), half(ground), 1.0h);
+    float depth = depthSampler.sample(point, in.uv);
+    float3 view = gda_ssr_view(in.uv, depth, gdaLens);
+    float3 world = (gdaInverseView * float4(view, 1.0)).xyz;
+    float zInf = -gdaLens.z / max(depth, 1e-6);
+    float2 ndc = float2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    float3 viewInf = float3(-zInf * ndc.x / gdaLens.x, -zInf * ndc.y / gdaLens.y, zInf);
+    float3 worldInf = (gdaInverseView * float4(viewInf, 1.0)).xyz;
+    float groundFinite = abs(world.y) < 0.08 ? 1.0 : 0.0;
+    float groundInfinite = abs(worldInf.y) < 0.08 ? 1.0 : 0.0;
+    return half4(half(depth), half(groundFinite), half(groundInfinite), 1.0h);
 }
 
 fragment half4 gda_ssr_show(GdaQuadOut in [[stage_in]],
