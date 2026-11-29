@@ -241,6 +241,7 @@ final class CityGridBuilder {
             // Flat ground: already one element per material; never drawn into shadow maps.
             if let groundNode = chunk.ground.makeNode(name: "\(name).ground"), let high = groundNode.geometry {
                 groundNode.castsShadow = false
+                groundNode.categoryBitMask |= LightCategory.nightLit       // street lamps and headlights land here
                 root.addChildNode(groundNode)
                 drawCalls += high.elements.count
                 let soup = TriangleSoup()

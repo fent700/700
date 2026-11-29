@@ -144,6 +144,7 @@ final class VehicleController: Drivable {
         // Lowest wheel bottom below the chassis origin, plus a small drop.
         let lowestCenter = wheelCenters.map { $0.y }.min() ?? -0.35
         self.spawnHeight = -(lowestCenter - spec.wheelRadius) + 0.3
+        LightCategory.markNightLit(node)
     }
 
     // MARK: - Drivable

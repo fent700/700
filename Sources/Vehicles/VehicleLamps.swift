@@ -71,6 +71,19 @@ enum VehicleLamps {
     }
 }
 
+/// Lighting categories (`SCNNode.categoryBitMask`, `SCNLight.categoryBitMask`).
+enum LightCategory {
+    /// Lit by the night rig (street lamps, headlights): the ground, cars and
+    /// people. Buildings aren't, so their (heavy) shaders don't carry the extra
+    /// lights. Default nodes are category 1; this bit is added on top.
+    static let nightLit = 1 << 3
+
+    /// Adds `nightLit` to every node under `root`.
+    static func markNightLit(_ root: SCNNode) {
+        root.enumerateHierarchy { node, _ in node.categoryBitMask |= nightLit }
+    }
+}
+
 /// Real light after dark, without the cost of a light per lamp: one spot light
 /// for the headlights of the car the player drives, and three warm omni lights
 /// that sit in the street lamps nearest the player (moved, never switched on or
@@ -96,6 +109,7 @@ final class NightLightRig {
         spot.attenuationEndDistance = 42
         spot.attenuationFalloffExponent = 1.6
         spot.castsShadow = false
+        spot.categoryBitMask = LightCategory.nightLit
         headlight.name = "Headlights"
         headlight.light = spot
         scene.rootNode.addChildNode(headlight)
@@ -109,6 +123,7 @@ final class NightLightRig {
             light.attenuationEndDistance = 17
             light.attenuationFalloffExponent = 1.5
             light.castsShadow = false
+            light.categoryBitMask = LightCategory.nightLit
             let node = SCNNode()
             node.name = "StreetLight\(k)"
             node.light = light

@@ -84,9 +84,9 @@ jobs:
         run: |
           python3 tools/sim-tour/run_tour.py --udid "${{ steps.sim.outputs.udid }}" \
             --app "$RUNNER_TEMP/DD/Build/Products/Debug-iphonesimulator/GrandDylanAutoVI.app" \
-            --bundle com.granddylan.GrandDylanAutoVI --out "$RUNNER_TEMP/tour"
+            --bundle com.granddylan.GrandDylanAutoVI --out "$RUNNER_TEMP/tour" --timeout 1500
           echo "---- app log (filtered) ----"
-          grep -E "\[(Tour|Assets|City|CharacterRig|Avatar|Combat|Wanted|Jack|Police|Player|Focus)\]|error|Error" "$RUNNER_TEMP/tour/app.log" | head -260 || true
+          grep -E "\[(Tour|Assets|City|CharacterRig|Avatar|Combat|Wanted|Jack|Police|Player|Focus)\]|error|Error" "$RUNNER_TEMP/tour/app.log" | head -400 || true
           echo "---- vehicle material classes ----"
           grep -E "VehicleMaterials" "$RUNNER_TEMP/tour/app.log" | head -40 || true
 

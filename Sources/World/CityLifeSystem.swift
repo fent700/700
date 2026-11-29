@@ -269,6 +269,7 @@ final class CityLifeSystem {
             carWheels.append(contentsOf: built.wheels)
             built.node.simdPosition = SIMD3<Float>(0, -200, 0)
             built.node.isHidden = true
+            LightCategory.markNightLit(built.node)
             scene.rootNode.addChildNode(built.node)
         }
 
@@ -301,6 +302,7 @@ final class CityLifeSystem {
             root.simdPosition = SIMD3<Float>(0, -200, 0)
             root.isHidden = true
             root.physicsBody = Mannequin.makeBody(radius: pedestrianRadius)
+            LightCategory.markNightLit(root)
             scene.rootNode.addChildNode(root)
 
             var pedestrian = Pedestrian()

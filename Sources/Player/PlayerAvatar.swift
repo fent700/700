@@ -97,6 +97,7 @@ final class PlayerAvatar {
         let model = character.node
         model.simdPosition = .zero
         model.enumerateHierarchy { child, _ in child.castsShadow = true }
+        LightCategory.markNightLit(model)
         leanNode.addChildNode(model)
         self.model = model
         if let rig = character.rig {
