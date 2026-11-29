@@ -142,7 +142,10 @@ final class GameWorld {
             }
         }
         if roads != nil, let cop = assets.vehicles.first(where: GameWorld.isPoliceCar) {
-            police = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
+            let dispatch = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
+            police = dispatch
+            // Built now, while nothing renders yet (never from the main thread later).
+            _ = dispatch.prepareUnits()
         }
     }
 
@@ -153,8 +156,8 @@ final class GameWorld {
 
     /// Things to compile shaders for before they first appear (cars, cruisers, effects).
     func prewarmObjects() -> [Any] {
-        var objects: [Any] = vehicles.vehicles.map { $0.node }
-        objects += police?.prepareUnits() ?? []
+        // Only nodes in the scene (the stashed cruisers share the parked cruiser's materials).
+        var objects: [Any] = vehicles.vehicles.map { $0.node }.filter { $0.parent != nil }
         objects += combat.effectNodes
         return objects
     }
