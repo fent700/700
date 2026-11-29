@@ -38,6 +38,15 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install xcodegen
+          # The iOS Simulator SDK has no MetalFX: don't link it here (the code
+          # compiles it out with `#if canImport(MetalFX)`). Device builds keep it.
+          python3 - <<'PY'
+          import re
+          text = open("project.yml").read()
+          text = re.sub(r"\n\s*- sdk: MetalFX\.framework[^\n]*(\n\s+weak: \w+)?", "", text)
+          open("project.yml", "w").write(text)
+          PY
+          grep -n "MetalFX" project.yml || echo "MetalFX unlinked for the Simulator build"
           xcodegen generate
 
       - name: Build for the Simulator
