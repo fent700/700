@@ -141,17 +141,6 @@ final class PoliceDispatch {
         }
     }
 
-    /// Builds both cruisers (stashed, light bars made) so their first appearance
-    /// doesn't stall a frame; returns their nodes for `SCNSceneRenderer.prepare`.
-    func prepareUnits() -> [SCNNode] {
-        while units.count < 2 { units.append(makeUnit()) }
-        for unit in units {
-            unit.car.setSiren(true)
-            unit.car.setSiren(false)
-        }
-        return units.map { $0.car.node }
-    }
-
     /// Everyone home (after an arrest).
     func standDownAll() {
         for unit in units where unit.deployed { stand(unit) }

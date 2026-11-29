@@ -142,10 +142,8 @@ final class GameWorld {
             }
         }
         if roads != nil, let cop = assets.vehicles.first(where: GameWorld.isPoliceCar) {
-            let dispatch = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
-            police = dispatch
-            // Built now, while nothing renders yet (never from the main thread later).
-            _ = dispatch.prepareUnits()
+            // Cruisers are built on first call-out (render thread), then pooled.
+            police = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
         }
     }
 
