@@ -47,7 +47,7 @@ struct HUDView: View {
                             .padding(.top, 4)
                         Spacer()
                         VStack(alignment: .trailing, spacing: 7) {
-                            if snapshot.mode == .onFoot && (snapshot.hasWeapons || snapshot.weapon != 0) {
+                            if snapshot.mode == .onFoot && snapshot.weapon != 0 {
                                 WeaponAmmo(weapon: snapshot.weapon, magazine: snapshot.magazine,
                                            spare: snapshot.spareRounds, reloading: snapshot.reloading)
                             }

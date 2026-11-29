@@ -140,6 +140,8 @@ final class PlayerController {
     /// No car-hit damage for a moment after getting up / out of a car.
     private var damageGrace: Float = 0
     private var fallSpeed: Float = 0
+    /// 0 … 1: the over-the-shoulder aiming camera (pistol raised, or Focus with it out).
+    private var aimBlend: Float = 0
 
     // Combat.
     private var fireCooldown: Float = 0
@@ -585,16 +587,22 @@ final class PlayerController {
             cameraRig.autoAlignDelay = 1.2
             cameraRig.followSmoothTime = tuning.footFollowTime
             cameraRig.verticalSmoothTime = tuning.footVerticalFollowTime
+            // Aiming: in close over the right shoulder, so the reticle (screen
+            // centre) is clear of her and marks where the shot goes.
+            let aimingCamera = isAiming || (vitals.isFocusing && avatar.weapon == .pistol && !isIncapacitated)
+            aimBlend += ((aimingCamera ? 1 : 0) - aimBlend) * smoothingFactor(9, dt)
+            cameraRig.pitchRange = aimBlend > 0.5 ? -0.95 ... 0.45 : -1.25 ... 0.28
             // Subtle footstep micro-bob, in step with the walk, in the camera's frame.
-            let bob = avatar.footstepBob * tuning.cameraBobScale
+            let bob = avatar.footstepBob * tuning.cameraBobScale * (1 - aimBlend * 0.7)
             let yaw = cameraRig.yaw
             let cameraRight = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
+            let shoulder = cameraRight * (0.68 * aimBlend) + SIMD3<Float>(0, 0.1 * aimBlend, 0)
             cameraRig.update(deltaTime: dt,
                              target: position + SIMD3<Float>(0, tuning.footCameraHeight, 0),
-                             distance: tuning.footCameraDistance,
+                             distance: tuning.footCameraDistance + (2.5 - tuning.footCameraDistance) * aimBlend,
                              alignYaw: nil,
                              fovBoost: isSprinting ? tuning.sprintFOVBoost * min(moveSpeed / tuning.sprintSpeed, 1) : 0,
-                             offset: cameraRight * bob.x + SIMD3<Float>(0, bob.y, 0))
+                             offset: shoulder + cameraRight * bob.x + SIMD3<Float>(0, bob.y, 0))
         }
     }
 
@@ -774,11 +782,16 @@ final class PlayerController {
             heading += shortestAngle(from: heading, to: atan2(cameraForward.x, cameraForward.z)) * smoothingFactor(14, dt)
             avatar.setHeading(heading)
             let chest = position + SIMD3<Float>(0, 0.55, 0)
-            let aimDirection = simd_normalize(SIMD3<Float>(cameraForward.x, -0.04, cameraForward.z))
-            let assisted = world.cityLife?.aimTarget(from: chest, direction: aimDirection, maxDistance: 40,
-                                                     coneCos: cos(Float.pi * 14 / 180))
+            // The reticle is the screen centre: a ray from the camera through it,
+            // started level with her so nobody behind her is picked.
+            let view = cameraRig.cameraNode.presentation
+            let eye = view.simdWorldPosition
+            let aimDirection = simd_normalize(view.simdWorldFront)
+            let rayStart = eye + aimDirection * max(simd_dot(chest - eye, aimDirection), 0)
+            let assisted = world.cityLife?.aimTarget(from: rayStart, direction: aimDirection, maxDistance: 45,
+                                                     coneCos: cos(Float.pi * 7 / 180))
             var targetIndex = assisted?.index
-            var aimPoint = assisted?.point ?? chest + aimDirection * 40
+            var aimPoint = assisted?.point ?? world.aimRayEnd(from: rayStart, direction: aimDirection, reach: 45)
             var lethal = true
             var weakPoint: VehicleController?
             // Focus: the marker nearest the reticle — red (chest) kills, yellow

@@ -49,7 +49,7 @@ final class CameraRig {
     private var timeSinceLook: Float = 100
     private var yawVelocity: Float = 0
 
-    var pitchRange: ClosedRange<Float> = -1.25 ... -0.02
+    var pitchRange: ClosedRange<Float> = -1.25 ... 0.28
     var baseFieldOfView: Float = CameraRig.defaultFieldOfView
     /// Extra degrees of FOV at full speed (see `update`'s `fovBoost`).
     var maxFieldOfViewBoost: Float = 14

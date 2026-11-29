@@ -16,6 +16,25 @@ enum HUDPalette {
     static let lockpick = Color(red: 1.0, green: 0.42, blue: 0.68)
 }
 
+/// Alternates `on` every half `period` while `active` (a cheap periodic
+/// timeline, so it starts and stops with `active`, unlike a repeat-forever
+/// animation started once on appear).
+struct Blinker<Content: View>: View {
+    let active: Bool
+    var period: Double = 0.8
+    @ViewBuilder let content: (_ on: Bool) -> Content
+
+    var body: some View {
+        if active {
+            TimelineView(.periodic(from: .now, by: period / 2)) { context in
+                content(Int(context.date.timeIntervalSinceReferenceDate / (period / 2)) % 2 == 0)
+            }
+        } else {
+            content(true)
+        }
+    }
+}
+
 // MARK: - Meters (top-left)
 
 struct VitalsPanel: View {
@@ -25,7 +44,6 @@ struct VitalsPanel: View {
     let focusing: Bool
     let winded: Bool
     let hurt: Bool
-    @State private var blink = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -38,13 +56,19 @@ struct VitalsPanel: View {
                   divider: nil, flash: winded)
         }
         .shadow(color: .black.opacity(0.55), radius: 2)
-        .onAppear { blink = true }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Health \(health), Focus \(focus), stamina \(stamina)")
     }
 
     private func meter(icon: String, value: Int, color: Color, divider: Double?, flash: Bool,
                        glow: Bool = false) -> some View {
+        Blinker(active: flash, period: 0.7) { on in
+            meterRow(icon: icon, value: value, color: color, divider: divider, glow: glow)
+                .opacity(on ? 1 : 0.4)
+        }
+    }
+
+    private func meterRow(icon: String, value: Int, color: Color, divider: Double?, glow: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 10, weight: .bold))
@@ -71,8 +95,6 @@ struct VitalsPanel: View {
             .overlay(Capsule().stroke(Color.black.opacity(0.6), lineWidth: 0.75))
             .shadow(color: glow ? color.opacity(0.95) : .clear, radius: glow ? 5 : 0)
         }
-        .opacity(flash && blink ? 0.45 : 1)
-        .animation(flash ? .easeInOut(duration: 0.35).repeatForever(autoreverses: true) : .default, value: blink)
     }
 }
 
@@ -115,15 +137,19 @@ struct WantedPanel: View {
     let cars: Int
     let helicopter: Bool
     let calling: Bool
-    @State private var flash = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
             HStack(spacing: 4) {
                 if calling { WitnessIcon() }
                 if stars > 0 {
-                    ForEach(0..<6, id: \.self) { k in
-                        star(k)
+                    // Searching: the stars flash between solid and hollow.
+                    Blinker(active: status == 3, period: 0.9) { on in
+                        HStack(spacing: 4) {
+                            ForEach(0..<6, id: \.self) { k in
+                                star(k, hollow: status == 1 || (status == 3 && !on))
+                            }
+                        }
                     }
                 }
             }
@@ -141,15 +167,12 @@ struct WantedPanel: View {
             }
         }
         .shadow(color: .black.opacity(0.75), radius: 2)
-        .onAppear { flash = true }
-        .animation(.easeInOut(duration: 0.4).repeatForever(autoreverses: true), value: flash)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Wanted level \(stars) of 6")
     }
 
-    @ViewBuilder private func star(_ k: Int) -> some View {
+    @ViewBuilder private func star(_ k: Int, hollow: Bool) -> some View {
         let lit = k < stars
-        let hollow = status == 1 || (status == 3 && flash)
         let red = status == 4
         Image(systemName: lit && !hollow ? "star.fill" : "star")
             .font(.system(size: 15, weight: .heavy))
@@ -298,21 +321,26 @@ struct ScreenEffects: View {
     let lowHealth: Bool
     let winded: Bool
     let wasted: Bool
-    @State private var pulse = false
 
+    /// Fixed gradients; only layer opacity changes (composited, never re-rasterised).
     var body: some View {
         ZStack {
-            vignette(Color(red: 0.2, green: 0.05, blue: 0.0), strength: winded ? 0.55 : 0)
-            vignette(Color(red: 0.42, green: 0.18, blue: 0.95), strength: focusing ? 0.62 : 0)
-            vignette(HUDPalette.lethal, strength: hurt ? 0.6 : (lowHealth ? (pulse ? 0.45 : 0.2) : 0))
-            Color(red: 0.35, green: 0.0, blue: 0.02).opacity(wasted ? 0.45 : 0)
+            vignette(Color(red: 0.2, green: 0.05, blue: 0.0), strength: 0.55)
+                .opacity(winded ? 1 : 0)
+                .animation(.easeInOut(duration: 0.6), value: winded)
+            vignette(Color(red: 0.42, green: 0.18, blue: 0.95), strength: 0.62)
+                .opacity(focusing ? 1 : 0)
+                .animation(.easeInOut(duration: 0.4), value: focusing)
+            Blinker(active: lowHealth && !hurt, period: 1.2) { on in
+                vignette(HUDPalette.lethal, strength: 0.6)
+                    .opacity(hurt ? 1 : (lowHealth ? (on ? 0.75 : 0.3) : 0))
+                    .animation(.easeInOut(duration: hurt ? 0.12 : 0.6), value: on)
+                    .animation(.easeOut(duration: 0.35), value: hurt)
+            }
+            Color(red: 0.35, green: 0.0, blue: 0.02)
+                .opacity(wasted ? 0.45 : 0)
+                .animation(.easeInOut(duration: 0.8), value: wasted)
         }
-        .animation(.easeOut(duration: 0.35), value: hurt)
-        .animation(.easeInOut(duration: 0.4), value: focusing)
-        .animation(.easeInOut(duration: 0.6), value: winded)
-        .animation(.easeInOut(duration: 0.8), value: wasted)
-        .animation(lowHealth ? .easeInOut(duration: 0.6).repeatForever(autoreverses: true) : .default, value: pulse)
-        .onAppear { pulse = true }
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
@@ -323,6 +351,7 @@ struct ScreenEffects: View {
             RadialGradient(colors: [color.opacity(0), color.opacity(0), color.opacity(strength)],
                            center: .center, startRadius: 0, endRadius: max(size.width, size.height) * 0.62)
         }
+        .drawingGroup()
     }
 }
 

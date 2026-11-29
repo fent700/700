@@ -64,6 +64,16 @@ extension GameWorld {
         }
     }
 
+    /// Where an aim ray first meets a building or car (or its far end).
+    func aimRayEnd(from origin: SIMD3<Float>, direction: SIMD3<Float>, reach: Float) -> SIMD3<Float> {
+        let end = origin + direction * reach
+        let hits = scene.physicsWorld.rayTestWithSegment(
+            from: SCNVector3(origin), to: SCNVector3(end),
+            options: [.collisionBitMask: PhysicsCategory.world | PhysicsCategory.vehicle,
+                      .searchMode: SCNPhysicsWorld.TestSearchMode.closest.rawValue])
+        return hits.first.map { SIMD3<Float>($0.worldCoordinates) } ?? end
+    }
+
     /// The marker nearest the screen centre (the reticle), within ~9% of the height.
     func focusMarkerNearestReticle(maxDistance: Float = 0.09) -> FocusMarker? {
         var best: FocusMarker?

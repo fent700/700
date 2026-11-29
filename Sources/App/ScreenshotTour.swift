@@ -131,10 +131,25 @@ final class ScreenshotTour {
         })
         list.append(Step(name: "carjack-drive", settle: 4, setup: { _ in }, move: SIMD2<Float>(0.1, 0), gas: true))
         // Four stars: more cruisers, PIT, roadblocks with spikes, the helicopter.
+        // The chase runs south down the long avenue (the jacked car is moved to its north end).
         list.append(Step(name: "chase-4-stars", settle: 8, setup: { c in
-            c.world.wanted.debugSet(stars: 4, at: c.player.focusPosition)
-        }, move: SIMD2<Float>(0.05, 0), gas: true))
-        list.append(Step(name: "chase-helicopter", settle: 4, setup: { _ in }, move: SIMD2<Float>(-0.1, 0), gas: true))
+            var start = SIMD3<Float>(road - 1.6, 0, 150)
+            if let roads = c.world.roads { start.z = roads.reach - 30 }
+            if let car = c.player.drivenVehicle as? VehicleController {
+                c.world.unstash(car, at: start, yaw: Float.pi)
+                car.isOccupied = true
+                c.player.cameraRig.setOrbit(yaw: 0, pitch: -0.2)
+            }
+            c.world.wanted.debugSet(stars: 4, at: start)
+        }, gas: true))
+        list.append(Step(name: "chase-roadblock", settle: 4, setup: { _ in }, gas: true))
+        // Out of the car and looking up: the air unit and its searchlight after dark.
+        list.append(Step(name: "helicopter-searchlight", settle: 5) { c in
+            c.world.environment.timeOfDay.setHour(20.7)
+            let p = c.player.focusPosition
+            c.player.debugTeleport(to: SIMD3<Float>(p.x, 0.2, p.z), heading: Float.pi, cameraPitch: 0.26)
+            c.world.wanted.debugSet(stars: 4, at: p)
+        })
         list.append(Step(name: "haze-golden-avenue", settle: 3.5) { c in
             c.world.wanted.debugSet(stars: 0)
             c.world.police?.standDownAll()

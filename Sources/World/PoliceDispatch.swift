@@ -57,6 +57,7 @@ final class PoliceDispatch {
     private(set) var helicopter: PoliceHelicopter?
     private var heliFireCooldown: Float = 2
     private var arrestTime: Float = 0
+    private var lastStatus = WantedSystem.Status.clear
 
     /// Outputs for the HUD, the wanted state and the minimap.
     private(set) var seesPlayer = false
@@ -100,6 +101,13 @@ final class PoliceDispatch {
         let active = wanted.status != .clear && wanted.status != .cooling
         let wantedUnits = active ? [0, 1, 2, 3, 3, 4, 4][min(stars, 6)] : 0
         let chest = player.position + SIMD3<Float>(0, player.onFoot ? 0.5 : 0.9, 0)
+        // Lost you: everyone heads for the last known position first, then sweeps the zone.
+        if wanted.status != lastStatus {
+            if wanted.status == .searching {
+                for unit in units where unit.deployed { aim(unit, at: wanted.lastKnown) }
+            }
+            lastStatus = wanted.status
+        }
 
         // Deploy (one per frame) and stand down.
         if deployedCount < wantedUnits, let unit = idleUnit() {
@@ -443,10 +451,16 @@ final class PoliceDispatch {
         unit.deployed = true
         unit.stuck = 0
         unit.reverse = 0
-        unit.routeAge = 10
-        unit.patrolAge = 99
         unit.sees = false
+        aim(unit, at: point)
         print("[Police] cruiser deployed \(Int(simd_length(toPoint))) m away")
+    }
+
+    /// Sends a unit to (near) `point` before it starts sweeping.
+    private func aim(_ unit: Unit, at point: SIMD3<Float>) {
+        unit.patrolPoint = point + SIMD3<Float>(Float.random(in: -6 ... 6), 0, Float.random(in: -6 ... 6))
+        unit.patrolAge = 0
+        unit.routeAge = 10
     }
 
     private func stand(_ unit: Unit) {
