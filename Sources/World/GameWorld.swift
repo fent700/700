@@ -375,7 +375,7 @@ final class GameWorld {
                                      sinceDamage: player.vitals.sinceDamage, dead: player.isDead,
                                      speedKmh: player.vehicleSpeedKmh, driving: player.controlMode == .driving,
                                      aiming: player.isAiming, focusing: player.vitals.isFocusing,
-                                     fade: player.screenFade)
+                                     fade: player.screenFade, wheelOpen: player.weaponWheelOpen)
             }
             AtmosphereTechnique.update(technique, camera: camera, viewport: viewport, lighting: lighting, vision: look)
         }

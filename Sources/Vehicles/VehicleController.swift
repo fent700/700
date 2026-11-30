@@ -62,6 +62,8 @@ final class VehicleController: Drivable {
     /// On its roof or side and stopped: it won't drive again until something
     /// rolls it back onto its wheels. The player has to get out.
     private(set) var isFlipped = false
+    /// Soft contact shadow under the chassis (hidden when it's on its roof / side).
+    private lazy var contactShadow = ContactShadow.make(width: spec.bodySize.x * 1.2, length: spec.bodySize.z * 1.1)
     private var rearGrip: Float = 0
 
     // Body motion.
@@ -149,8 +151,8 @@ final class VehicleController: Drivable {
         self.spawnHeight = -(lowestCenter - spec.wheelRadius) + 0.3
         // Soft contact shadow on the road under the chassis (just above the tyre patch).
         let ground = lowestCenter - spec.wheelRadius
-        node.addChildNode(ContactShadow.make(width: spec.bodySize.x * 1.2, length: spec.bodySize.z * 1.1,
-                                             height: ground + 0.07))
+        node.addChildNode(contactShadow)
+        contactShadow.simdPosition.y = ground + 0.07
         LightCategory.markNightLit(node)
     }
 
@@ -502,6 +504,8 @@ final class VehicleController: Drivable {
             isFlipped = flipped
             if flipped { input = .neutral }
         }
+        let tipped = up.y < 0.7
+        if contactShadow.isHidden != tipped { contactShadow.isHidden = tipped }
     }
 
     /// Put back on its wheels (respawn, reuse from a pool).

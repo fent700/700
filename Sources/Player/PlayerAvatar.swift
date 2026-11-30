@@ -86,7 +86,6 @@ final class PlayerAvatar {
         // Lean pivots at the feet.
         leanNode.simdPosition = SIMD3<Float>(0, -halfHeight, 0)
         visual.addChildNode(leanNode)
-        leanNode.addChildNode(ContactShadow.make(width: 0.95, length: 0.95, height: 0.03))
         node.addChildNode(visual)
         node.physicsBody = makeBody()
     }

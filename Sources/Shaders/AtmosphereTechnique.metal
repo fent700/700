@@ -27,7 +27,7 @@ struct GdaFrame {
     float4 gdaHaze;            // linear in-scatter rgb, extinction per metre at the ground
     float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on, w: fade to black
     float4 gdaVision;          // x: bottom shade, y: edge blur, z: desaturation, w: red edges
-    float4 gdaVision2;         // x: heartbeat squeeze 0…1, y: width / height, z: flash
+    float4 gdaVision2;         // x: heartbeat squeeze 0…1, y: width / height, z: flash, w: full-screen blur (weapon wheel)
 };
 
 struct GdaQuadIn {
@@ -192,10 +192,11 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     float2 fromCentre = (in.uv - 0.5) * float2(aspect, 1.0);
     float radial = length(fromCentre) / (0.5 * length(float2(aspect, 1.0)));     // 0 centre … 1 corner
     float squeeze = frame.gdaVision2.x;
-    float edge = smoothstep(0.42 - 0.12 * squeeze, 1.0, radial) * vision.y;
+    float full = saturate(frame.gdaVision2.w);
+    float edge = max(smoothstep(0.42 - 0.12 * squeeze, 1.0, radial) * vision.y, full);
     if (edge > 0.02) {
         float2 texel = 1.0 / float2(float(colorSampler.get_width()), float(colorSampler.get_height()));
-        float radius = edge * 7.0;
+        float radius = edge * (7.0 + 9.0 * full);
         float3 sum = color * 2.0;
         float total = 2.0;
         for (int i = 0; i < 8; i++) {
@@ -206,6 +207,13 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
             total += 2.0;
         }
         color = mix(color, sum / total, saturate(edge * 2.5));
+        if (full > 0.01) {
+            // Weapon wheel: a slight red / cyan split, like a lens pulled out of focus.
+            float2 split = (in.uv - 0.5) * texel * 9.0 * full * 60.0 * 0.02;
+            float r = colorSampler.sample(linear, in.uv + split).r;
+            float b = colorSampler.sample(linear, in.uv - split).b;
+            color = mix(color, float3(mix(color.r, r, 0.6), color.g, mix(color.b, b, 0.6)), full);
+        }
     }
     if (frame.gdaParams.x > 0.5) {
         // 3×3 tent filter over the half-resolution trace (premultiplied, so

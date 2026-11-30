@@ -332,6 +332,19 @@ final class PlayerController {
         print("[Player] wasted")
     }
 
+    private func updateGroundShadow() {
+        let visible: Bool
+        switch state {
+        case .onFoot, .jacking, .breakingIn, .enteringVehicle, .exitingVehicle, .arrested, .resting, .standingUp, .gettingUp:
+            visible = avatar.node.opacity > 0.5
+        default:
+            visible = false
+        }
+        let feet = avatar.worldPosition - SIMD3<Float>(0, avatar.halfHeight, 0)
+        groundShadow.update(feet: feet, visible: visible, sun: world.environment.sunVisibility,
+                            physicsWorld: world.scene.physicsWorld)
+    }
+
     /// After WASTED: on a plaza bench facing the fountain, everything restored,
     /// the camera slowly circling until a control is touched.
     private func wakeUp() {
@@ -407,6 +420,11 @@ final class PlayerController {
 
     /// Screenshot tour: draw the weapon wheel (-1 closed, 0…5 highlighted, 6 open).
     var debugWheelSlot = -1
+    /// The weapon wheel is up (set from input each frame; the tour's debug wheel counts).
+    private(set) var weaponWheelOpen = false
+    /// Soft contact shadow kept on the ground under her (see `GroundedShadow`).
+    private lazy var groundShadow = GroundedShadow(scene: world.scene, size: 0.78)
+
     /// Screenshot tour: hold the pistol up without firing.
     var debugAimOnly = false
     /// Screenshot tour: police rounds don't hurt (a 4-star shootout would end the tour early).
@@ -508,6 +526,8 @@ final class PlayerController {
     /// `deltaTime` is game time (slowed during Focus); `realDeltaTime` drives the
     /// meters and the Focus drain.
     func update(deltaTime: TimeInterval, realDeltaTime: TimeInterval? = nil, input: InputSnapshot) {
+        weaponWheelOpen = (input.weaponWheelOpen || debugWheelSlot >= 0) && controlMode == .onFoot
+        defer { updateGroundShadow() }
         cameraRig.addLook(input.look, sensitivity: tuning.lookSensitivity)
         let real = Float(realDeltaTime ?? deltaTime)
         vitals.update(deltaTime: real, sprinting: isSprinting && moveSpeed > tuning.walkSpeed && controlMode == .onFoot)

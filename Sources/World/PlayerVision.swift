@@ -15,10 +15,11 @@ struct PlayerVision {
     private var blur: Float = 0.2
     private var low: Float = 0
     private var beatClock: Float = 0
+    private var wheel: Float = 0
 
     mutating func update(deltaTime dt: Float, health: Float, sinceDamage: Float, dead: Bool,
                          speedKmh: Float, driving: Bool, aiming: Bool, focusing: Bool,
-                         fade: Float = 0) -> AtmosphereTechnique.Vision {
+                         fade: Float = 0, wheelOpen: Bool = false) -> AtmosphereTechnique.Vision {
         let step = min(max(dt, 0), 0.1)
         func approach(_ value: inout Float, _ target: Float, rate: Float) {
             value += (target - value) * min(step * rate, 1)
@@ -48,6 +49,10 @@ struct PlayerVision {
         vision.pulse = min(beat, 1)
         vision.flash = flash
         vision.fade = fade
+        // Weapon wheel: the world goes soft and a little grey behind it.
+        wheel += ((wheelOpen ? 1 : 0) - wheel) * min(step * 10, 1)
+        vision.fullBlur = wheel
+        vision.desaturate = max(vision.desaturate, 0.35 * wheel)
         return vision
     }
 

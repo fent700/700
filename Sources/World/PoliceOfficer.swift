@@ -59,6 +59,7 @@ final class PoliceOfficer {
 
     let root = SCNNode()
     private let rig: PedInstance
+    private let blob = ContactShadow.make(width: 0.8, length: 0.8, height: 0.03)
     let seat: Int
     private(set) var state = State.inCar
     private(set) var position = SIMD3<Float>(0, -300, 0)
@@ -96,7 +97,7 @@ final class PoliceOfficer {
         rig.mesh.geometry?.materials = [material]
         root.name = "Officer"
         root.addChildNode(rig.node)
-        root.addChildNode(ContactShadow.make(width: 0.95, length: 0.95, height: 0.03))
+        root.addChildNode(blob)
         root.physicsBody = Mannequin.makeBody(radius: 0.3)
         root.isHidden = true
         root.simdPosition = position
@@ -393,6 +394,7 @@ final class PoliceOfficer {
             rig.pose(phase: phase, amount: tumble > 0.05 ? 0 : stride, time: c.time + Float(seat) * 1.3)
         }
         root.simdPosition = position + SIMD3<Float>(0, 0.18 * sin(tumble), 0)
+        if blob.isHidden != (tumble > 0.05) { blob.isHidden = tumble > 0.05 }
         let heading = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
         root.simdOrientation = tumble > 0.001 ? simd_quatf(angle: tumble, axis: tumbleAxis) * heading : heading
     }

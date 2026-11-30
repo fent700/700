@@ -243,6 +243,8 @@ final class CityLifeSystem {
 
     private var pedestrians = ContiguousArray<Pedestrian>()
     private var pedestrianRoots = ContiguousArray<SCNNode>()
+    /// Each person's soft contact shadow (hidden while they're down).
+    private var pedestrianBlobs = ContiguousArray<SCNNode>()
     private var pedestrianLeftLegs = ContiguousArray<SCNNode>()
     private var pedestrianRightLegs = ContiguousArray<SCNNode>()
     /// Skinned character per pedestrian (nil: the built-in mannequin with swinging legs).
@@ -328,7 +330,9 @@ final class CityLifeSystem {
                 pedestrianRigs.append(character)
                 root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.96 ... 1.04, using: &rng))
             }
-            root.addChildNode(ContactShadow.make(width: 0.95, length: 0.95, height: 0.03))
+            let blob = ContactShadow.make(width: 0.8, length: 0.8, height: 0.03)
+            root.addChildNode(blob)
+            pedestrianBlobs.append(blob)
             root.simdPosition = SIMD3<Float>(0, -200, 0)
             root.isHidden = true
             root.physicsBody = Mannequin.makeBody(radius: pedestrianRadius)
@@ -934,6 +938,9 @@ final class CityLifeSystem {
                 pedestrianRightLegs[i].simdOrientation = simd_quatf(angle: -swing, axis: SIMD3<Float>(1, 0, 0))
             }
             let tumble = pedestrians[i].tumble
+            // Lying down the blob would tilt up with the body: hide it.
+            let down = tumble > 0.05
+            if pedestrianBlobs.indices.contains(i), pedestrianBlobs[i].isHidden != down { pedestrianBlobs[i].isHidden = down }
             root.simdPosition = position + SIMD3<Float>(0, bob + 0.2 * sin(tumble), 0)
             let yaw = simd_quatf(angle: pedestrians[i].yaw, axis: SIMD3<Float>(0, 1, 0))
             if tumble > 0.001 {
