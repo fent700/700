@@ -53,6 +53,8 @@ final class PoliceOfficer {
         var ground: (SIMD3<Float>) -> Float
         /// Fires at the player: muzzle, hit chance.
         var shoot: (SIMD3<Float>, Float) -> Void
+        /// Far from the camera the skeleton isn't re-posed (nobody can see the detail).
+        var camera = SIMD3<Float>(repeating: 0)
     }
 
     let root = SCNNode()
@@ -387,7 +389,9 @@ final class PoliceOfficer {
         }
         rig.gesture = speed > 2.5 ? .none : gesture
         let stride: Float = speed > 0.1 ? (speed > 2.5 ? 1.55 : 0.8) : 0
-        rig.pose(phase: phase, amount: tumble > 0.05 ? 0 : stride, time: c.time + Float(seat) * 1.3)
+        if simd_distance_squared(position, c.camera) < 65 * 65 {
+            rig.pose(phase: phase, amount: tumble > 0.05 ? 0 : stride, time: c.time + Float(seat) * 1.3)
+        }
         root.simdPosition = position + SIMD3<Float>(0, 0.18 * sin(tumble), 0)
         let heading = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
         root.simdOrientation = tumble > 0.001 ? simd_quatf(angle: tumble, axis: tumbleAxis) * heading : heading

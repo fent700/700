@@ -44,6 +44,15 @@ final class PoliceDispatch {
         /// Both officers dead: the cruiser sits where it stopped until it's
         /// out of sight, then it's recycled.
         var disabled = false
+        /// Cover near the cruiser (static cover + parked cars), refreshed about once a second.
+        var covers: [CoverPoint] = []
+        var coverAge: Float = 99
+        /// The officers' context, built once per stop (closures and all) and updated in place.
+        var context: PoliceOfficer.Context?
+        /// Wedged: reversals in the last few seconds, and time spent upside down.
+        var stuckEvents = 0
+        var stuckWindow: Float = 0
+        var flippedTime: Float = 0
         init(car: VehicleController) { self.car = car }
         var crewAlive: Bool { crew.isEmpty || crew.contains(where: \.isAlive) }
     }
@@ -70,7 +79,7 @@ final class PoliceDispatch {
     /// Uniform materials (one per model), for the Focus highlight.
     private(set) var officerMaterials: [SCNMaterial] = []
     private var covers: [CoverPoint] = []
-    private var pendingShots: [(muzzle: SIMD3<Float>, chance: Float)] = []
+    private var pendingShots: [(muzzle: SIMD3<Float>, chance: Float, car: SCNNode)] = []
     private var clock: Float = 0
     /// Every officer, unit by unit (indices for targeting).
     private(set) var officers: [PoliceOfficer] = []
@@ -122,14 +131,14 @@ final class PoliceDispatch {
     /// quality governor down a tier.
     func prewarm() {
         while units.count < 4 {
-            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0, minimumLevel: .mid)
             car.isLocked = true
             car.isPolice = true
             world.stash(car)
             units.append(Unit(car: car))
         }
         while blockCars.count < 2 {
-            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0, minimumLevel: .mid)
             car.isPolice = true
             car.isLocked = true
             world.stash(car)
@@ -201,7 +210,7 @@ final class PoliceDispatch {
         // From three stars, get the two roadblock cars ready ahead of time (one at a time).
         if active, stars >= 3, blockCars.count < 2, buildCooldown <= 0, deployedCount >= wantedUnits {
             buildCooldown = 0.75
-            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0, minimumLevel: .mid)
             car.isPolice = true
             car.isLocked = true
             world.stash(car)
@@ -267,6 +276,31 @@ final class PoliceDispatch {
             }
             if unit.sees { seesPlayer = true }
 
+            // Wrecked or wedged: upside down / on its side, or backing out again and
+            // again. Near you the crew bails out and carries on on foot; otherwise a
+            // fresh cruiser takes its place from a junction out of sight.
+            let outOfView = distance > 70
+                || simd_dot(simd_normalize(position - player.position + SIMD3<Float>(0, 0.001, 0)), cameraForward) < 0.15
+            let up = unit.car.node.presentation.simdWorldTransform.columns.1.y
+            unit.flippedTime = up < 0.4 ? unit.flippedTime + dt : 0
+            unit.stuckWindow -= dt
+            if unit.stuckWindow <= 0 { unit.stuckEvents = 0 }
+            let wrecked = unit.flippedTime > 1.2
+            if wrecked || unit.stuckEvents >= 3 {
+                let playerStopped = player.onFoot || abs(player.vehicle?.speedKmh ?? 0) < 12
+                if !unit.crew.isEmpty, wanted.status == .seen, distance < 35, playerStopped {
+                    disembark(unit)
+                    unit.stuckEvents = 0
+                    continue
+                }
+                if outOfView || wrecked {
+                    unit.stuckEvents = 0
+                    unit.flippedTime = 0
+                    deploy(unit, near: player.position, cameraForward: cameraForward)
+                    continue
+                }
+            }
+
             switch wanted.status {
             case .reported:
                 patrol(unit, around: wanted.lastKnown, radius: 22, dt: dt, speed: 0.55)
@@ -299,8 +333,9 @@ final class PoliceDispatch {
                 var hitChance = max(0.2, 0.72 - distance * 0.016)
                 if !player.onFoot { hitChance *= 0.55 }
                 let hit = Float.random(in: 0 ... 1) < hitChance
-                world.combat.policeShot(from: muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld)
-                if hit { onShot(player.onFoot ? 8 : 5, muzzle) }
+                let reached = world.combat.policeShot(from: muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld,
+                                                      ignoring: [unit.car.node] + (player.vehicle.map { [$0.node] } ?? []))
+                if reached { onShot(player.onFoot ? 6 : 4, muzzle) }
             }
             // Fallen hopelessly behind a fast car (and out of sight): re-enter the
             // chase from a junction near the player instead of trailing forever.
@@ -336,7 +371,11 @@ final class PoliceDispatch {
 
     // MARK: - Driving
 
-    private var deployedCount: Int { units.filter { $0.deployed && !$0.disabled }.count }
+    private var deployedCount: Int {
+        var count = 0
+        for unit in units where unit.deployed && !unit.disabled { count += 1 }
+        return count
+    }
 
     private func chase(_ unit: Unit, player: PlayerState, distance: Float, stars: Int, dt: Float) {
         var target = player.position
@@ -421,7 +460,14 @@ final class PoliceDispatch {
             }
             input.handbrake = sharp > 1.4 && speed > 30
             if input.throttle > 0.3 && speed < 3 { unit.stuck += dt } else { unit.stuck = max(unit.stuck - dt * 2, 0) }
-            if unit.stuck > 1.6 { unit.stuck = 0; unit.reverse = 1.3 }
+            if unit.stuck > 1.6 {
+                unit.stuck = 0
+                // Back out (longer each time it happens) and work out a new route.
+                unit.reverse = 1.3 + 0.5 * Float(min(unit.stuckEvents, 3))
+                unit.routeAge = 10
+                unit.stuckEvents += 1
+                unit.stuckWindow = 14
+            }
         }
         car.input = input
     }
@@ -557,8 +603,9 @@ final class PoliceDispatch {
                 heliFireCooldown = Float.random(in: 1.8 ... 2.8)
                 let muzzle = heli.position - SIMD3<Float>(0, 1.4, 0)
                 let hit = Float.random(in: 0 ... 1) < 0.35
-                world.combat.policeShot(from: muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld)
-                if hit { onShot(player.onFoot ? 12 : 6, muzzle) }
+                let reached = world.combat.policeShot(from: muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld,
+                                                      ignoring: player.vehicle.map { [$0.node] } ?? [])
+                if reached { onShot(player.onFoot ? 8 : 4, muzzle) }
             }
         }
     }
@@ -576,7 +623,7 @@ final class PoliceDispatch {
         if let idle = units.first(where: { !$0.deployed }) { return idle }
         guard units.count < 4, buildCooldown <= 0 else { return nil }
         buildCooldown = 0.75
-        let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+        let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0, minimumLevel: .mid)
         car.isLocked = true
         car.isPolice = true
         world.stash(car)
@@ -648,23 +695,49 @@ final class PoliceDispatch {
                              recall: Bool) -> PoliceOfficer.Context {
         let car = unit.car
         let carPosition = car.worldPosition
-        var nearby = covers.filter { simd_distance_squared($0.center, carPosition) < 40 * 40 }
-        // Parked cars are cover too (not the player's, not this cruiser).
-        for vehicle in world.vehicles.vehicles where vehicle.node.parent != nil && vehicle !== car
-            && vehicle !== player.vehicle {
-            let p = vehicle.worldPosition
-            if simd_distance_squared(p, carPosition) < 40 * 40 {
-                nearby.append(CoverPoint(center: SIMD3<Float>(p.x, 0, p.z), radius: 1.1, height: 1.35))
+        // Cover list: rebuilt about once a second, not every frame.
+        unit.coverAge += dt
+        if unit.coverAge > 1 {
+            unit.coverAge = 0
+            unit.covers.removeAll(keepingCapacity: true)
+            for cover in covers where simd_distance_squared(cover.center, carPosition) < 40 * 40 {
+                unit.covers.append(cover)
+            }
+            // Parked cars are cover too (not the player's, not this cruiser).
+            for vehicle in world.vehicles.vehicles where vehicle.node.parent != nil && vehicle !== car
+                && vehicle !== player.vehicle {
+                let p = vehicle.worldPosition
+                if simd_distance_squared(p, carPosition) < 40 * 40 {
+                    unit.covers.append(CoverPoint(center: SIMD3<Float>(p.x, 0, p.z), radius: 1.1, height: 1.35))
+                }
             }
         }
+        if var context = unit.context {
+            context.dt = dt
+            context.time = clock
+            context.player = player.position
+            context.playerChest = chest
+            context.playerOnFoot = player.onFoot
+            context.stars = stars
+            context.carPosition = carPosition
+            context.carForward = car.forwardDirection
+            context.recall = recall
+            context.covers = unit.covers
+            context.camera = cameraPosition
+            unit.context = context
+            return context
+        }
         let roads = world.roads
-        return PoliceOfficer.Context(
+        let context = PoliceOfficer.Context(
             dt: dt, time: clock, player: player.position, playerChest: chest, playerOnFoot: player.onFoot, stars: stars,
             carPosition: carPosition, carForward: car.forwardDirection, carHalfWidth: car.spec.bodySize.x / 2,
-            carHalfLength: car.spec.bodySize.z / 2, recall: recall, covers: nearby,
+            carHalfLength: car.spec.bodySize.z / 2, recall: recall, covers: unit.covers,
             clearLine: { [unowned self] a, b in self.clearLine(from: a, to: b) },
             ground: { p in roads?.groundHeight(at: SIMD2<Float>(p.x, p.z)) ?? 0 },
-            shoot: { [unowned self] muzzle, chance in self.pendingShots.append((muzzle, chance)) })
+            shoot: { [unowned self, unowned car] muzzle, chance in self.pendingShots.append((muzzle, chance, car.node)) },
+            camera: cameraPosition)
+        unit.context = context
+        return context
     }
 
     /// Runs the crew on foot; returns true if one of them is close enough to
@@ -700,8 +773,10 @@ final class PoliceDispatch {
     private func flushShots(player: PlayerState, chest: SIMD3<Float>, onShot: (Float, SIMD3<Float>) -> Void) {
         for shot in pendingShots {
             let hit = Float.random(in: 0 ... 1) < shot.chance
-            world.combat.policeShot(from: shot.muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld)
-            if hit { onShot(player.onFoot ? 9 : 5, shot.muzzle) }
+            let reached = world.combat.policeShot(from: shot.muzzle, at: chest, hit: hit,
+                                                  physicsWorld: world.scene.physicsWorld,
+                                                  ignoring: [shot.car] + (player.vehicle.map { [$0.node] } ?? []))
+            if reached { onShot(player.onFoot ? 6 : 4, shot.muzzle) }
         }
         pendingShots.removeAll(keepingCapacity: true)
     }

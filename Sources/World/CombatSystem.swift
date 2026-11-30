@@ -254,9 +254,37 @@ final class CombatSystem {
     }
 
     /// A police round at the player: tracer, and a puff where a miss lands.
-    func policeShot(from muzzle: SIMD3<Float>, at target: SIMD3<Float>, hit: Bool, physicsWorld: SCNPhysicsWorld) {
+    /// Returns true if the round reached `target` (a hit that nothing blocked).
+    /// Buildings and cars stop rounds; `ignoring` are the shooter's own car and
+    /// the player's car when she's in it (the target is inside it).
+    @discardableResult
+    func policeShot(from muzzle: SIMD3<Float>, at target: SIMD3<Float>, hit: Bool, physicsWorld: SCNPhysicsWorld,
+                    ignoring: [SCNNode] = []) -> Bool {
         var end = target
-        if !hit {
+        if hit {
+            let toTarget = target - muzzle
+            let length = simd_length(toTarget)
+            let hits = physicsWorld.rayTestWithSegment(
+                from: SCNVector3(muzzle), to: SCNVector3(target),
+                options: [.collisionBitMask: PhysicsCategory.world | PhysicsCategory.vehicle,
+                          .searchMode: SCNPhysicsWorld.TestSearchMode.all.rawValue])
+            var blockedAt = Float.greatestFiniteMagnitude
+            for result in hits where !CombatSystem.node(result.node, isUnder: ignoring) {
+                let point = SIMD3<Float>(result.worldCoordinates)
+                let d = simd_distance(point, muzzle)
+                if d < length - 0.35, d < blockedAt {
+                    blockedAt = d
+                    end = point
+                }
+            }
+            if blockedAt < .greatestFiniteMagnitude {
+                // Cover worked: the round stops in the car / wall.
+                puff(at: end, normal: -toTarget / max(length, 1e-3))
+                showFlash(at: muzzle)
+                showTracer(from: muzzle, to: end)
+                return false
+            }
+        } else {
             let miss = SIMD3<Float>(Float.random(in: -1 ... 1), Float.random(in: -0.6 ... 0.8), Float.random(in: -1 ... 1))
             let direction = simd_normalize(target + miss * 1.4 - muzzle)
             end = muzzle + direction * 45
@@ -269,6 +297,17 @@ final class CombatSystem {
         }
         showFlash(at: muzzle)
         showTracer(from: muzzle, to: end)
+        return hit
+    }
+
+    private static func node(_ node: SCNNode, isUnder roots: [SCNNode]) -> Bool {
+        guard !roots.isEmpty else { return false }
+        var current: SCNNode? = node
+        while let n = current {
+            if roots.contains(where: { $0 === n }) { return true }
+            current = n.parent
+        }
+        return false
     }
 
     func markHit(lethal: Bool) {

@@ -301,8 +301,10 @@ final class GameWorld {
     /// Adds a drivable car to the scene and physics world. `position.y` is raised
     /// so the wheels start just above the ground.
     @discardableResult
+    /// `minimumLevel`: most detailed LOD allowed (police cruisers use mid
+    /// detail: no clear coat, a fraction of the triangles; there can be six).
     func spawnVehicle(spec: VehicleSpec, model: VehicleModelAsset?, at position: SIMD3<Float>,
-                      yaw: Float) -> VehicleController {
+                      yaw: Float, minimumLevel: LODGeometrySet.Level = .high) -> VehicleController {
         let vehicle = VehicleController(spec: spec, model: model)
         vehicle.node.simdPosition = SIMD3<Float>(position.x, max(position.y, vehicle.spawnHeight), position.z)
         vehicle.node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
@@ -311,7 +313,7 @@ final class GameWorld {
         scene.physicsWorld.addBehavior(vehicle.physicsVehicle)
         vehicles.register(vehicle)
         if let lodLibrary {
-            lod.registerDynamic(vehicle.node, library: lodLibrary, radius: 2.5)
+            lod.registerDynamic(vehicle.node, library: lodLibrary, radius: 2.5, minimumLevel: minimumLevel)
         }
         return vehicle
     }
