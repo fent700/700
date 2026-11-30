@@ -228,11 +228,18 @@ final class PlayerController {
             if let interactTarget { return interactTarget.isLocked ? "Break in" : "Enter" }
             return jackTarget == nil ? nil : "Jack"
         case .driving(let vehicle):
+            if (vehicle as? VehicleController)?.isFlipped == true { return "Exit" }
             return abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh ? "Exit" : nil
         case .enteringVehicle, .boarding, .exitingVehicle, .jacking, .breakingIn,
              .ragdoll, .gettingUp, .dead, .arrested:
             return nil
         }
+    }
+
+    /// The car she's in is on its roof or side (the HUD drops the pedals).
+    var drivenCarWrecked: Bool {
+        if case .driving(let vehicle) = state { return (vehicle as? VehicleController)?.isFlipped == true }
+        return false
     }
 
     /// Knocked down, getting up, dead or arrested: no control.
@@ -494,8 +501,10 @@ final class PlayerController {
             updateBoarding(vehicle, elapsed: elapsed + deltaTime, deltaTime: deltaTime)
 
         case .driving(let vehicle):
-            vehicle.input = vehicleInput(from: input)
-            if input.interactPressed, abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh {
+            // Upside down / on its side: nothing to drive, just get out.
+            let wrecked = (vehicle as? VehicleController)?.isFlipped == true
+            vehicle.input = wrecked ? .neutral : vehicleInput(from: input)
+            if input.interactPressed, wrecked || abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh {
                 beginExit(vehicle)
             }
 

@@ -121,7 +121,7 @@ struct HUDView: View {
                     Spacer()
                     ActionCluster(mode: snapshot.mode, interactPrompt: snapshot.interactPrompt,
                                   weapon: snapshot.weapon, hasWeapons: snapshot.hasWeapons, input: input,
-                                  wheel: wheel)
+                                  wheel: wheel, wrecked: snapshot.carWrecked)
                 }
             }
             .padding(.trailing, 20)
@@ -143,6 +143,8 @@ private struct ActionCluster: View {
     let hasWeapons: Bool
     let input: InputState
     let wheel: WeaponWheelModel
+    /// Flipped car: the pedals fade away.
+    let wrecked: Bool
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 14) {
@@ -186,6 +188,9 @@ private struct ActionCluster: View {
                         input.setGas($0)
                     }
                 }
+                .opacity(wrecked ? 0 : 1)
+                .allowsHitTesting(!wrecked)
+                .animation(.easeInOut(duration: 0.6), value: wrecked)
             }
         }
     }

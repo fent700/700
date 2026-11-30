@@ -27,7 +27,7 @@ struct VehicleSpec {
     var mass: CGFloat = 1200
     /// Lower body box: width (x), height (y), length (z). The car faces +Z.
     var bodySize = SIMD3<Float>(1.8, 0.55, 4.0)
-    var centerOfMassOffset = SIMD3<Float>(0, -0.5, 0)
+    var centerOfMassOffset = SIMD3<Float>(0, -0.42, 0)
 
     // Wheels & suspension
     var wheelRadius: Float = 0.36
@@ -85,7 +85,7 @@ struct VehicleSpec {
     static let supercar: VehicleSpec = {
         var spec = VehicleSpec(displayName: "Supercar")
         spec.mass = 1450
-        spec.centerOfMassOffset = SIMD3<Float>(0, -0.45, 0)
+        spec.centerOfMassOffset = SIMD3<Float>(0, -0.38, 0)
         spec.suspensionStiffness = 28
         spec.suspensionDamping = 3.0
         spec.suspensionRestLength = 0.22
@@ -109,7 +109,7 @@ struct VehicleSpec {
     static let sports: VehicleSpec = {
         var spec = VehicleSpec(displayName: "Sports Car")
         spec.mass = 1350
-        spec.centerOfMassOffset = SIMD3<Float>(0, -0.45, 0)
+        spec.centerOfMassOffset = SIMD3<Float>(0, -0.38, 0)
         spec.suspensionStiffness = 24
         spec.suspensionDamping = 2.8
         spec.suspensionRestLength = 0.25
@@ -127,7 +127,7 @@ struct VehicleSpec {
     static let offroad: VehicleSpec = {
         var spec = VehicleSpec(displayName: "Off-roader")
         spec.mass = 2300
-        spec.centerOfMassOffset = SIMD3<Float>(0, -0.6, 0)
+        spec.centerOfMassOffset = SIMD3<Float>(0, -0.5, 0)
         spec.suspensionStiffness = 16
         spec.suspensionRestLength = 0.4
         spec.suspensionDamping = 2.2

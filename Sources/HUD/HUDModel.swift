@@ -64,6 +64,8 @@ struct HUDSnapshot: Equatable {
     var clock: String = ""
     /// Thermal state, performance tier and city-life counts.
     var performance: String = ""
+    /// The car is on its roof / side: pedals fade out, only Exit is left.
+    var carWrecked = false
     /// Screenshot tour: show the weapon wheel (-1 closed, 0…5 highlighted slot, 6 open).
     var debugWheel: Int = -1
 }

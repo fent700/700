@@ -286,6 +286,7 @@ final class GameWorld {
         vehicle.node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
         vehicle.node.physicsBody?.velocity = SCNVector3Zero
         vehicle.node.physicsBody?.angularVelocity = SCNVector4Zero
+        vehicle.clearFlip()
         vehicle.repairTyres()
         vehicle.input = .neutral
         if vehicle.node.parent == nil {

@@ -59,6 +59,9 @@ final class VehicleController: Drivable {
     private var steeringAngle: Float = 0
     private var isDrifting = false
     private var flippedTime: Float = 0
+    /// On its roof or side and stopped: it won't drive again until something
+    /// rolls it back onto its wheels. The player has to get out.
+    private(set) var isFlipped = false
     private var rearGrip: Float = 0
 
     // Body motion.
@@ -180,6 +183,14 @@ final class VehicleController: Drivable {
     }
 
     func exitPosition() -> SIMD3<Float> {
+        if isFlipped || node.presentation.simdWorldTransform.columns.1.y < 0.5 {
+            // Crawl out on the driver's side, clear of the wreck.
+            let forward = forwardDirection
+            let side = SIMD3<Float>(forward.z, 0, -forward.x)
+            var position = worldPosition + side * (spec.bodySize.x / 2 + 1.0)
+            position.y = 1.0
+            return position
+        }
         var position = doorWorldPositions()[0]          // driver's door
         position.y = max(position.y + 0.3, 1.0)         // capsule centre above the ground
         return position
@@ -303,19 +314,22 @@ final class VehicleController: Drivable {
         recoverIfFlipped(presentation: presentation, forwardSpeed: forwardSpeed, body: body, dt: dt)
     }
 
-    /// Arcade anti-roll: past ~9° of roll (kerbs, side swipes, PIT hits) a
-    /// torque about the car's own forward axis rights it and damps the roll
-    /// rate, so cars slide and spin instead of tumbling. Pitch is left alone
-    /// (ramps and slopes), so it only fights real flips.
+    /// Mild anti-roll: between ~12° and ~33° of roll (kerbs, side swipes) a
+    /// torque about the car's own forward axis helps it settle back, so normal
+    /// driving stays planted. Past that it lets go: a hard enough hit, a ramp or
+    /// a PIT at speed rolls the car over, and it stays over (no auto-righting).
     private func stabilizeRoll(body: SCNPhysicsBody, forward: SIMD3<Float>, right: SIMD3<Float>, dt: Float) {
         let rollSine = right.y                              // + = right side up
+        guard abs(rollSine) < 0.55 else { return }
         let av = body.angularVelocity
         let spin = SIMD3<Float>(av.x, av.y, av.z) * av.w
         let rollRate = simd_dot(spin, forward)
-        let excess = max(abs(rollSine) - 0.16, 0) * (rollSine >= 0 ? 1 : -1)
-        guard excess != 0 || abs(rollRate) > 0.6 else { return }
+        // A fast roll is a real rollover in progress: don't catch it.
+        guard abs(rollRate) < 3.2 else { return }
+        let excess = max(abs(rollSine) - 0.2, 0) * (rollSine >= 0 ? 1 : -1)
+        guard excess != 0 || abs(rollRate) > 0.8 else { return }
         let mass = Float(body.mass)
-        let magnitude = -(excess * mass * 16 + rollRate * mass * 0.9)
+        let magnitude = -(excess * mass * 7 + rollRate * mass * 0.45)
         guard abs(magnitude) > 1 else { return }
         let axis = forward * (magnitude >= 0 ? 1 : -1)
         body.applyTorque(SCNVector4(x: axis.x, y: axis.y, z: axis.z, w: abs(magnitude)), asImpulse: false)
@@ -472,25 +486,28 @@ final class VehicleController: Drivable {
         }
     }
 
-    // MARK: - Flip recovery
+    // MARK: - Rollovers
 
+    /// No auto-righting any more: a car on its roof or side stays there.
     private func recoverIfFlipped(presentation: SCNNode, forwardSpeed: Float, body: SCNPhysicsBody, dt: Float) {
         let up = presentation.simdConvertVector(SIMD3<Float>(0, 1, 0), to: nil)
-        if up.y < 0.3 && abs(forwardSpeed) < 3 {
+        let speed = simd_length(SIMD3<Float>(body.velocity))
+        if up.y < 0.35 && speed < 4 {
             flippedTime += dt
-        } else {
+        } else if up.y > 0.6 {
             flippedTime = 0
         }
-        guard flippedTime > 1.5 else { return }
-        flippedTime = 0
+        let flipped = flippedTime > 0.8
+        if flipped != isFlipped {
+            isFlipped = flipped
+            if flipped { input = .neutral }
+        }
+    }
 
-        let facing = forwardDirection
-        let yaw = atan2(facing.x, facing.z)
-        node.simdWorldPosition = presentation.simdWorldPosition + SIMD3<Float>(0, 1.5, 0)
-        node.simdOrientation = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
-        body.velocity = SCNVector3Zero
-        body.angularVelocity = SCNVector4Zero
-        body.resetTransform()
+    /// Put back on its wheels (respawn, reuse from a pool).
+    func clearFlip() {
+        flippedTime = 0
+        isFlipped = false
     }
 
     // MARK: - Construction

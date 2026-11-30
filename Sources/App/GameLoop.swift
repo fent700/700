@@ -152,6 +152,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    clock: GameLoop.clockText(world?.environment.timeOfDay.hour),
                                    performance: performanceText())
         snapshot.debugWheel = player.debugWheelSlot
+        snapshot.carWrecked = player.drivenCarWrecked
 
         // Mode / prompt changes go out immediately; numbers are throttled.
         let isUrgent = snapshot.mode != lastPublished.mode
