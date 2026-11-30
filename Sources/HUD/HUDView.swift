@@ -40,7 +40,10 @@ struct HUDView: View {
                           winded: snapshot.winded, wasted: snapshot.wasted)
 
             if model.loading == nil {
-                ThreatOverlay(feed: overlay, active: snapshot.wantedStars > 0)
+                // Only while wanted (a paused timeline would keep showing its last frame).
+                if snapshot.wantedStars > 0 {
+                    ThreatOverlay(feed: overlay, active: true)
+                }
                 AimOverlay(feed: overlay, aiming: snapshot.aiming, focusing: snapshot.focusing)
 
                 VStack {
