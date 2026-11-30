@@ -70,6 +70,8 @@ final class EnvironmentController {
     private(set) var sunGlow: Float = 0.6
     /// 0 … ~0.85: cloud in front of the sun (light shafts, road streak, glare follow it).
     private(set) var cloudOcclusion: Float = 0
+    /// Cloud cover 0.15 … 0.8 (drives the wind in the trees).
+    private(set) var cloudCoverage: Float = 0.48
     private var baseShadowSoftness: Float = 2.5
 
     // Last values pushed to SceneKit (colours are rebuilt only when these move).
@@ -199,6 +201,7 @@ final class EnvironmentController {
         // soft, the haze glow and light shafts fade; a heavy sky mutes it all a bit.
         let occlusion = state.sunOcclusion
         cloudOcclusion = occlusion
+        cloudCoverage = state.coverage
         let overcast = max(state.coverage - 0.55, 0) * 0.5 * state.sunVisibility
         let direct = (1 - 0.82 * occlusion) * (1 - overcast)
         // Key light.

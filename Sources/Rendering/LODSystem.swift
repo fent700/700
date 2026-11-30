@@ -91,6 +91,7 @@ final class LODMaterials: @unchecked Sendable {
             copy.normal.intensity = material.normal.intensity * 0.5
             copy.shaderModifiers = material.shaderModifiers
             AsphaltSurfaceShader.copyArguments(from: material, to: copy)
+            FoliageShader.copyArguments(from: material, to: copy)
             if material.shaderModifiers?[.fragment] == VehicleShaders.glass,
                let opacity = material.value(forKey: VehicleShaders.glassOpacityKey) {
                 copy.setValue(opacity, forKey: VehicleShaders.glassOpacityKey)

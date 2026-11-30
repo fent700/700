@@ -408,3 +408,7 @@ A golden-hour Miami-style city: a low sun with strong shadows and light shafts t
 - **Contact shadow:** Lucia's is placed on the ground each frame (a ray down, tilted to the surface), fades as she leaves the ground and is faint in direct sun. People and officers lose theirs while down, cars while tipped.
 - **Air:** leaves are twice the size, up to 2.4/s near plants. (The pollen motes were later removed; only leaves fall.)
 - **Composite pass cost:** at rest the edge softness uses one ring of taps (a second ring only when hurt or for the wheel), and the reflection filter is 5 bilinear taps.
+
+## Wind in the trees
+
+Trees, palms, shrubs, ferns and the planter leaf cards all bend in the wind (`FoliageShader`, a vertex shader modifier installed at load). The wind blows the same way the clouds drift. Each plant bends from its base: the roots stay put and the crown moves most, so a tall palm sways about 20–35 cm and a shrub a few cm. Plants lean a little downwind and rock, and gusts roll across the city so neighbouring trees move in turn rather than in lockstep. The leaves also flutter slightly. Wind strength follows the cloud cover (calm under a clear sky, gusty when overcast). It's one uniform pushed to every foliage material, including the mid-distance LOD copies, so it never recompiles anything. The falling leaves drift downwind with it. Shadows move with the plants.

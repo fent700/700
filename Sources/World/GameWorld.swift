@@ -403,8 +403,11 @@ final class GameWorld {
         environment.localLight = nightLights?.localLight ?? 0
         lampPools?.update(darkness: environment.darkness)
         police?.cameraPosition = cameraPosition
+        // Wind (trees, palms, shrubs and the falling leaves) follows the cloud cover.
+        let wind = FoliageShader.strength(forCoverage: environment.cloudCoverage)
+        FoliageShader.setStrength(wind)
         ambientParticles?.update(focus: focus, cameraForward: lastCameraForward,
-                                 daylight: environment.sunVisibility, deltaTime: lastDeltaTime)
+                                 daylight: environment.sunVisibility, wind: wind, deltaTime: lastDeltaTime)
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
         cityLife?.playerOnFoot = player?.isIncapacitated == false ? lastOnFootPlayer : nil
         if let player, let life = cityLife, life.onPunchPlayer == nil {

@@ -17,6 +17,7 @@ final class AmbientParticles {
     private var cells: [Int64: Float] = [:]
     private var refresh: Float = 0
     private var leafRate: Float = 0
+    private var leafWind: Float = 0
     private static let cell: Float = 8
 
     init(scene: SCNScene, vegetation: [SIMD4<Float>]) {
@@ -60,12 +61,19 @@ final class AmbientParticles {
     }
 
     /// `daylight` 0 (night) … 1 (sun up and visible).
-    func update(focus: SIMD3<Float>, cameraForward: SIMD3<Float>, daylight: Float, deltaTime dt: Float) {
+    /// `wind` ~0.7 (calm) … 1.35 (gusty): leaves drift downwind, the same way the trees bend.
+    func update(focus: SIMD3<Float>, cameraForward: SIMD3<Float>, daylight: Float, wind: Float, deltaTime dt: Float) {
         // In front of the camera, where they can be seen (not all round her).
         node.simdPosition = focus + cameraForward * 6 + SIMD3<Float>(0, 1.4, 0)
         refresh -= dt
         guard refresh <= 0 else { return }
         refresh = 0.5
+        if abs(wind - leafWind) > 0.02 {
+            leafWind = wind
+            let d = FoliageShader.direction
+            leaves.acceleration = SCNVector3(d.x * 0.3 * wind, -0.12, d.y * 0.3 * wind)
+            leaves.emittingDirection = SCNVector3(d.x * 0.45 * wind, -1, d.y * 0.45 * wind)
+        }
         // Plants within ~16 m, nearer cells counting more.
         var plants: Float = 0
         let cx = Int((focus.x / AmbientParticles.cell).rounded(.down))
