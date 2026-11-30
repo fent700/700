@@ -106,6 +106,7 @@ jobs:
             Sources/Rendering/DisplayGradePass.swift \
             Sources/Rendering/LightShaftSource.swift \
             Sources/Rendering/TimeOfDay.swift \
+            Sources/Rendering/CloudField.swift \
             tools/shader-smoke/main.swift
           "$OUT/shader-smoke" "$OUT" "$OUT/shaders.metallib" 2>&1 | tee "$OUT/smoke.log"
           # SceneKit reports shader-modifier compile errors to the unified log, not stderr.
