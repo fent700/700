@@ -252,7 +252,10 @@ final class GameWorld {
                                                    standingStill: player.isStandingStill && !player.isIncapacitated,
                                                    night: environment.darkness)
             police.update(deltaTime: dt, wanted: wanted, player: state, cameraForward: lastCameraForward,
-                          onShot: { [weak player] damage, _ in player?.takeDamage(damage) },
+                          onShot: { [weak player] damage, _ in
+                              guard let player, !player.debugIgnorePolice else { return }
+                              player.takeDamage(damage)
+                          },
                           onBusted: { [weak player] in
                               self.wanted.busted()
                               self.police?.standDownAll()

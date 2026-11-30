@@ -425,7 +425,7 @@ final class PoliceOfficer {
     }
 
     private func hitChance(distance: Float, _ c: Context) -> Float {
-        var chance = max(0.12, 0.6 - distance * 0.017)
+        var chance = max(0.08, 0.46 - distance * 0.014)
         if !c.playerOnFoot { chance *= 0.6 }
         if state == .peeking && shotsThisPeek == 1 { chance *= 0.7 }     // first round is a ranging shot
         return chance

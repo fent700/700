@@ -5,7 +5,7 @@ import simd
 /// - always: a slight softness toward the frame edges and a very slight shade
 ///   along the bottom edge, both a touch stronger at speed (dynamic, smoothed)
 /// - a hit: a short dark-red flash at the edges, a moment of extra blur
-/// - low health (below 40 %): colour drains, the edges turn dark red and blur,
+/// - low health (below 50 %): colour drains, the edges turn dark red and blur,
 ///   and they close in on every heartbeat, faster the closer to death
 /// - wasted: almost black and white
 ///
@@ -27,8 +27,8 @@ struct PlayerVision {
         approach(&blur, 0.18 + (driving ? 0.22 * speed : 0) - (aiming || focusing ? 0.1 : 0), rate: 2.5)
 
         let fraction = health / PlayerVitals.maxHealth
-        let lowTarget: Float = dead ? 1 : smoothstep(0.4, 0.08, fraction)
-        approach(&low, lowTarget, rate: 1.5)
+        let lowTarget: Float = dead ? 1 : smoothstep(0.5, 0.1, fraction)
+        approach(&low, lowTarget, rate: 3)
 
         // Heartbeat: a double thump ("lub-dub"), 70 → 125 bpm as health falls.
         let bpm = 70 + 55 * low
@@ -42,8 +42,8 @@ struct PlayerVision {
         var vision = AtmosphereTechnique.Vision()
         vision.bottomShade = shade
         vision.edgeBlur = min(blur + 0.55 * low + 0.35 * flash, 1)
-        vision.desaturate = dead ? 0.9 : min(0.6 * low + 0.15 * flash, 0.8)
-        vision.red = min(0.5 * low * (0.75 + 0.25 * beat) + 0.45 * flash, 0.85)
+        vision.desaturate = dead ? 0.9 : min(0.78 * low + 0.15 * flash, 0.85)
+        vision.red = min(0.68 * low * (0.8 + 0.2 * beat) + 0.45 * flash, 0.9)
         vision.pulse = min(beat, 1)
         vision.flash = flash
         return vision

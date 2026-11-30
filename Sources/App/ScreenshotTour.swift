@@ -55,6 +55,7 @@ final class ScreenshotTour {
         var list: [Step] = []
         list.append(Step(name: "spawn-golden-hour", settle: 6) { c in
             c.world.environment.timeOfDay.setHour(17.6)
+            c.player.debugIgnorePolice = true
         })
         list.append(Step(name: "walk-forward", settle: 2.2, setup: { _ in }, move: SIMD2<Float>(0, 0.62)))
         list.append(Step(name: "sprint-turning", settle: 2.0, setup: { c in c.input.setSprint(true) },

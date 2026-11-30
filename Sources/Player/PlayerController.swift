@@ -345,6 +345,8 @@ final class PlayerController {
     var debugWheelSlot = -1
     /// Screenshot tour: hold the pistol up without firing.
     var debugAimOnly = false
+    /// Screenshot tour: police rounds don't hurt (a 4-star shootout would end the tour early).
+    var debugIgnorePolice = false
 
     func debugSetWeapon(_ weapon: CharacterRig.Weapon) {
         guard avatar.hasWeapons || weapon == .none else { return }
