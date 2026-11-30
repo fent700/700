@@ -208,8 +208,6 @@ final class EnvironmentController {
                 appliedKey = key
                 light.color = ProceduralTextures.color(state.lightColor)
                 light.intensity = CGFloat(state.lightIntensity * direct)
-                // Wider penumbra under thin cloud.
-                light.shadowRadius = CGFloat(baseShadowSoftness * (1 + 2.5 * occlusion))
             }
             // Shadow opacity: strong, crisp-edged sun shadows by day (up to 88 %),
             // a little softer at dusk so shaded cars / roads don't crush to black.
