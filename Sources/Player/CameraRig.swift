@@ -25,9 +25,9 @@ import simd
 ///
 /// All methods are called on SceneKit's render thread.
 final class CameraRig {
-    /// Vertical FOV. 52° is ~93° horizontal in landscape on a 19.5:9 phone; wider
+    /// Vertical FOV. 48° is ~88° horizontal in landscape on a 19.5:9 phone; wider
     /// made everything look small on a handheld screen.
-    static let defaultFieldOfView: Float = 52
+    static let defaultFieldOfView: Float = 48
 
     let rootNode = SCNNode()
     let cameraNode = SCNNode()
@@ -48,6 +48,24 @@ final class CameraRig {
     private var fieldOfView: Float = CameraRig.defaultFieldOfView
     private var timeSinceLook: Float = 100
     private var yawVelocity: Float = 0
+
+    // Camera feel: trauma-style shake (amplitude ∝ trauma², smooth noise), a
+    // short FOV punch and a boom "dolly" for hits and close-quarters moments,
+    // and motion blur scaled with speed and turning.
+    private var trauma: Float = 0
+    private var shakeTime: Float = 0
+    private var shakeRate: Float = 18
+    private var fovPunch: Float = 0
+    private var fovPunchVelocity: Float = 0
+    private var dolly: Float = 0
+    private var dollyTarget: Float = 0
+    private var dollyHold: Float = 0
+    private var lastYaw: Float = 0
+    private var turnRate: Float = 0
+    private var motionBlur: Float = 0.1
+    private var appliedMotionBlur: Float = -1
+    /// 0 … 1 speed fraction for motion blur (set by the player each frame).
+    var motionSpeed: Float = 0
 
     var pitchRange: ClosedRange<Float> = -1.25 ... 0.28
     var baseFieldOfView: Float = CameraRig.defaultFieldOfView
@@ -100,6 +118,9 @@ final class CameraRig {
             camera.screenSpaceAmbientOcclusionNormalThreshold = 0.35
             camera.vignettingPower = 0.7
             camera.vignettingIntensity = 0.28
+            // Always on (switching it on later would rebuild the render pipeline);
+            // the amount follows speed and camera turning (see `updateFeel`).
+            camera.motionBlurIntensity = 0.1
         }
         cameraNode.camera = camera
         cameraNode.name = "PlayerCamera"
@@ -171,10 +192,75 @@ final class CameraRig {
 
         let targetFOV = baseFieldOfView + maxFieldOfViewBoost * clamp(fovBoost, 0 ... 1)
         fieldOfView += (targetFOV - fieldOfView) * smoothingFactor(fieldOfViewSharpness, dt)
-        camera.fieldOfView = CGFloat(fieldOfView)
+        updateFeel(dt: dt)
+        camera.fieldOfView = CGFloat(fieldOfView + fovPunch)
 
         resolveObstruction(dt: dt)
         applyTransform()
+    }
+
+    // MARK: - Feel
+
+    /// Adds camera shake: `amount` 0 … 1 (0.1 a footstep-sized bump, 0.3 a
+    /// crash, 0.6 a big hit); stacks, capped at 1, decays in about a second.
+    /// `rate` is the shake frequency (Hz-ish): low for heavy thumps, high for
+    /// sharp jolts.
+    func shake(_ amount: Float, rate: Float = 18) {
+        trauma = min(trauma + amount, 1)
+        shakeRate = rate
+    }
+
+    /// FOV punch in degrees (negative zooms in, e.g. -2.5 for a punch landing),
+    /// sprung back.
+    func punch(fov: Float) {
+        fovPunchVelocity += fov * 14
+    }
+
+    /// Pulls the boom in by `metres` for `hold` seconds, then eases back out
+    /// (close-quarters moments: carjacks, a knife fight, getting up).
+    func dollyIn(_ metres: Float, hold: Float) {
+        dollyTarget = max(dollyTarget, metres)
+        dollyHold = max(dollyHold, hold)
+    }
+
+    private func updateFeel(dt: Float) {
+        guard dt > 0 else { return }
+        trauma = max(trauma - dt * 1.4, 0)
+        shakeTime += dt
+        // Underdamped spring back to zero for the FOV punch.
+        let stiffness: Float = 160, damping: Float = 15
+        fovPunchVelocity += (-stiffness * fovPunch - damping * fovPunchVelocity) * dt
+        fovPunch += fovPunchVelocity * dt
+        fovPunch = clamp(fovPunch, -8 ... 8)
+        if dollyHold > 0 {
+            dollyHold -= dt
+            dolly += (dollyTarget - dolly) * smoothingFactor(6, dt)
+        } else {
+            dollyTarget = 0
+            dolly += (0 - dolly) * smoothingFactor(2.2, dt)
+        }
+        // Motion blur: a little always (vision softness), more with speed and
+        // fast camera turns; smoothed, applied only on a real change.
+        let turn = abs(shortestAngle(from: lastYaw, to: yaw)) / dt
+        lastYaw = yaw
+        turnRate += (min(turn, 6) - turnRate) * smoothingFactor(8, dt)
+        let wanted = 0.1 + 0.35 * clamp(motionSpeed, 0 ... 1) + 0.06 * min(turnRate, 4)
+        motionBlur += (min(wanted, 0.6) - motionBlur) * smoothingFactor(4, dt)
+        if abs(motionBlur - appliedMotionBlur) > 0.01, camera.motionBlurIntensity > 0 {
+            appliedMotionBlur = motionBlur
+            camera.motionBlurIntensity = CGFloat(motionBlur)
+        }
+    }
+
+    /// Shake rotation (pitch, yaw, roll) for this frame.
+    private func shakeAngles() -> SIMD3<Float> {
+        let amount = trauma * trauma
+        guard amount > 0.0001 else { return .zero }
+        let t = shakeTime * shakeRate
+        func noise(_ seed: Float) -> Float {
+            sin(t * 1.0 + seed) * 0.55 + sin(t * 2.31 + seed * 1.7) * 0.3 + sin(t * 4.17 + seed * 2.9) * 0.15
+        }
+        return SIMD3<Float>(noise(1.3) * 0.035, noise(4.1) * 0.035, noise(7.7) * 0.025) * amount
     }
 
     /// Critically damped spring (SmoothDamp) on a 2D value.
@@ -231,6 +317,7 @@ final class CameraRig {
         rootNode.simdPosition = focus + offset
         rootNode.simdEulerAngles = SIMD3<Float>(0, yaw, 0)
         pitchNode.simdEulerAngles = SIMD3<Float>(pitch, 0, 0)
-        cameraNode.simdPosition = SIMD3<Float>(0, 0, clearDistance)
+        cameraNode.simdPosition = SIMD3<Float>(0, 0, max(clearDistance - dolly, minimumDistance * 0.8))
+        cameraNode.simdEulerAngles = shakeAngles()
     }
 }

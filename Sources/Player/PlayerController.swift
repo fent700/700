@@ -145,6 +145,8 @@ final class PlayerController {
 
     // Combat.
     private var fireCooldown: Float = 0
+    /// Driven car's velocity last frame (crash shake); nil on foot.
+    private var lastDriveVelocity: SIMD3<Float>?
     private var meleeTime: Float = -1          // < 0: no swing in progress
     private var meleeHitDone = false
     private(set) var isAiming = false
@@ -251,8 +253,9 @@ final class PlayerController {
         var hit = amount
         if case .driving = state { hit *= 0.6 }
         let died = vitals.damage(hit)
-        cameraRig.addLook(SIMD2<Float>(Float.random(in: -2 ... 2), Float.random(in: -1.5 ... 1.5)),
-                          sensitivity: tuning.lookSensitivity)
+        // A jolt, not a permanent nudge of the view.
+        cameraRig.shake(min(0.2 + hit / 45, 0.65), rate: 20)
+        cameraRig.punch(fov: 1.6)
         if died {
             die(knock: knock ?? SIMD3<Float>(0, 0.5, 0))
         } else if let knock {
@@ -269,6 +272,7 @@ final class PlayerController {
         }
         forceOnFoot()
         vitals.endFocus()
+        cameraRig.shake(0.5, rate: 12)
         let flat = SIMD3<Float>(velocity.x, 0, velocity.z)
         let speed = simd_length(flat)
         let axis = speed > 0.1 ? simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), flat / speed)) : SIMD3<Float>(1, 0, 0)
@@ -443,12 +447,14 @@ final class PlayerController {
                     endAiming()
                     state = vehicle.isLocked ? .breakingIn(vehicle, elapsed: 0, atDoor: nil)
                         : .enteringVehicle(vehicle, elapsed: 0)
+                    if vehicle.isLocked { cameraRig.dollyIn(0.8, hold: 2.2) }     // close on the slim jim
                 } else if let car = jackTarget, let life = world.cityLife {
                     jackTarget = nil
                     endAiming()
                     life.holdForJack(car)
                     driverEjected = false
                     state = .jacking(car: car, elapsed: 0, atDoor: nil)
+                    cameraRig.dollyIn(0.9, hold: 1.8)                            // in close for the pull-out
                 }
             }
 
@@ -576,6 +582,16 @@ final class PlayerController {
             cameraRig.autoAlignDelay = tuning.driveAlignDelay
             cameraRig.followSmoothTime = tuning.driveFollowTime
             cameraRig.verticalSmoothTime = tuning.driveVerticalFollowTime
+            // Crashes: a sudden change of velocity (far beyond braking) shakes the view.
+            if let last = lastDriveVelocity, dt > 0 {
+                let change = simd_length(velocity - last)
+                if change > 3.2 {
+                    cameraRig.shake(min((change - 2.4) / 13, 0.7), rate: 15)
+                    cameraRig.punch(fov: -min(change / 6, 2.5))
+                }
+            }
+            lastDriveVelocity = velocity
+            cameraRig.motionSpeed = speedFraction
             cameraRig.update(deltaTime: dt,
                              target: vehicle.worldPosition + SIMD3<Float>(0, tuning.driveCameraHeight, 0),
                              distance: tuning.driveCameraDistance,
@@ -586,6 +602,8 @@ final class PlayerController {
         case .onFoot, .enteringVehicle, .exitingVehicle, .jacking, .breakingIn,
              .ragdoll, .gettingUp, .dead, .arrested:
             let position = avatar.worldPosition
+            lastDriveVelocity = nil
+            cameraRig.motionSpeed = isSprinting ? 0.12 : 0
             cameraRig.autoAlignDelay = 1.2
             cameraRig.followSmoothTime = tuning.footFollowTime
             cameraRig.verticalSmoothTime = tuning.footVerticalFollowTime
@@ -769,6 +787,10 @@ final class PlayerController {
                 if world.combat.melee(avatar.action == .slash ? .knife : .fist, from: position,
                                       forward: SIMD3<Float>(sin(heading), 0, cos(heading))) {
                     vitals.rewardFocus(4)
+                    // Connects: a short jolt and a punch-in; a stab also leans the camera in.
+                    cameraRig.shake(avatar.action == .slash ? 0.2 : 0.17, rate: 24)
+                    cameraRig.punch(fov: avatar.action == .slash ? -2.6 : -2.0)
+                    if avatar.action == .slash { cameraRig.dollyIn(0.45, hold: 0.6) }
                 }
             }
             if meleeTime >= length {
@@ -832,6 +854,8 @@ final class PlayerController {
                 }
                 avatar.recoil = 1
                 cameraRig.addLook(SIMD2<Float>(Float.random(in: -1.5 ... 1.5), -4), sensitivity: tuning.lookSensitivity)
+                cameraRig.shake(0.11, rate: 30)
+                cameraRig.punch(fov: -0.7)
                 if magazine == 0, spare > 0 { reloadTime = 1.3 }
             }
         case .knife, .none:

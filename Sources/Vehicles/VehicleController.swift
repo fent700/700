@@ -144,6 +144,10 @@ final class VehicleController: Drivable {
         // Lowest wheel bottom below the chassis origin, plus a small drop.
         let lowestCenter = wheelCenters.map { $0.y }.min() ?? -0.35
         self.spawnHeight = -(lowestCenter - spec.wheelRadius) + 0.3
+        // Soft contact shadow on the road under the chassis (just above the tyre patch).
+        let ground = lowestCenter - spec.wheelRadius
+        node.addChildNode(ContactShadow.make(width: spec.bodySize.x * 1.2, length: spec.bodySize.z * 1.1,
+                                             height: ground + 0.07))
         LightCategory.markNightLit(node)
     }
 

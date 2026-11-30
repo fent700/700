@@ -29,10 +29,28 @@ enum AtmosphereTechnique {
         var haze = true
     }
 
+    /// Player-vision effects, applied in the composite pass (so they show on
+    /// every render path, simulator included).
+    struct Vision {
+        /// Darkening along the bottom edge, 0 … ~0.3.
+        var bottomShade: Float = 0.12
+        /// Edge softness, 0 … 1 (a slight amount always; more when hurt).
+        var edgeBlur: Float = 0.2
+        /// Colour drained, 0 … 1.
+        var desaturate: Float = 0
+        /// Dark-red edges, 0 … 1.
+        var red: Float = 0
+        /// Heartbeat squeeze, 0 … 1 (edges close in and darken on each beat).
+        var pulse: Float = 0
+        /// Hit flash, 0 … 1.
+        var flash: Float = 0
+    }
+
     /// Symbol name for each `GdaFrame` field, with its GLSL-style type.
     private static let symbols: [(field: String, type: String)] = [
         ("gdaView", "mat4"), ("gdaInverseView", "mat4"), ("gdaLens", "vec4"), ("gdaSun", "vec4"),
         ("gdaSunColor", "vec4"), ("gdaHaze", "vec4"), ("gdaParams", "vec4"),
+        ("gdaVision", "vec4"), ("gdaVision2", "vec4"),
     ]
     private static func symbolName(_ field: String) -> String { field + "Symbol" }
 
@@ -88,7 +106,8 @@ enum AtmosphereTechnique {
 
     /// Hands this frame's camera and lighting to the technique (render thread,
     /// before drawing).
-    static func update(_ technique: SCNTechnique, camera: SCNNode, viewport: CGSize, lighting: Lighting) {
+    static func update(_ technique: SCNTechnique, camera: SCNNode, viewport: CGSize, lighting: Lighting,
+                       vision: Vision = Vision()) {
         guard let lens = camera.camera, viewport.width > 1, viewport.height > 1 else { return }
         let projection = simd_float4x4(lens.projectionTransform(withViewportSize: viewport))
         let inverseView = camera.presentation.simdWorldTransform
@@ -104,5 +123,7 @@ enum AtmosphereTechnique {
         set("gdaHaze", vector(SIMD4<Float>(lighting.hazeColor, lighting.hazeDensity)))
         set("gdaParams", vector(SIMD4<Float>(lighting.reflections ? 1 : 0, lighting.hazeFalloff,
                                              lighting.haze ? 1 : 0, 0)))
+        set("gdaVision", vector(SIMD4<Float>(vision.bottomShade, vision.edgeBlur, vision.desaturate, vision.red)))
+        set("gdaVision2", vector(SIMD4<Float>(vision.pulse, Float(viewport.width / viewport.height), vision.flash, 0)))
     }
 }

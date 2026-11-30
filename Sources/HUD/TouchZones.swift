@@ -1,8 +1,9 @@
 import SwiftUI
 import simd
 
-/// Dynamic virtual thumbstick: the base appears wherever the finger lands
-/// inside this view. Reports a vector with x right, y up/forward, length 0 ... 1.
+/// Dynamic virtual thumbstick: invisible until touched, then the base fades in
+/// wherever the finger lands inside this view (and fades out on release).
+/// Reports a vector with x right, y up/forward, length 0 ... 1.
 struct VirtualThumbstick: View {
     private let radius: CGFloat
     private let knobDiameter: CGFloat
@@ -34,16 +35,20 @@ struct VirtualThumbstick: View {
                 Color.clear
                     .contentShape(Rectangle())
 
-                Circle()
-                    .fill(Color.black.opacity(isActive ? 0.25 : 0.12))
-                    .overlay(Circle().stroke(Color.white.opacity(isActive ? 0.7 : 0.3), lineWidth: 3))
-                    .frame(width: radius * 2, height: radius * 2)
-                    .position(center)
+                Group {
+                    Circle()
+                        .fill(Color.black.opacity(0.18))
+                        .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 2.5))
+                        .frame(width: radius * 2, height: radius * 2)
+                        .position(center)
 
-                Circle()
-                    .fill(Color.white.opacity(isActive ? 0.85 : 0.35))
-                    .frame(width: knobDiameter, height: knobDiameter)
-                    .position(x: center.x + offset.width, y: center.y + offset.height)
+                    Circle()
+                        .fill(Color.white.opacity(0.55))
+                        .frame(width: knobDiameter, height: knobDiameter)
+                        .position(x: center.x + offset.width, y: center.y + offset.height)
+                }
+                .opacity(isActive ? 1 : 0)
+                .animation(.easeOut(duration: isActive ? 0.08 : 0.25), value: isActive)
             }
             .gesture(
                 DragGesture(minimumDistance: 0)

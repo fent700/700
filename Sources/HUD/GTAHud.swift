@@ -337,12 +337,8 @@ struct ScreenEffects: View {
             vignette(Color(red: 0.42, green: 0.18, blue: 0.95), strength: 0.62)
                 .opacity(focusing ? 1 : 0)
                 .animation(.easeInOut(duration: 0.4), value: focusing)
-            Blinker(active: lowHealth && !hurt, period: 1.2) { on in
-                vignette(HUDPalette.lethal, strength: 0.6)
-                    .opacity(hurt ? 1 : (lowHealth ? (on ? 0.75 : 0.3) : 0))
-                    .animation(.easeInOut(duration: hurt ? 0.12 : 0.6), value: on)
-                    .animation(.easeOut(duration: 0.35), value: hurt)
-            }
+            // Hits and low health are drawn in the scene's composite pass
+            // (PlayerVision: red edges, drained colour, heartbeat, blur).
             Color(red: 0.35, green: 0.0, blue: 0.02)
                 .opacity(wasted ? 0.45 : 0)
                 .animation(.easeInOut(duration: 0.8), value: wasted)

@@ -18,15 +18,16 @@ struct HUDButtonFace: View {
 
     var body: some View {
         ZStack {
+            // Faint at rest so the city shows through; brightens when pressed.
             Circle()
-                .fill(Color.black.opacity(isPressed ? 0.55 : 0.3))
+                .fill(Color.black.opacity(isPressed ? 0.42 : 0.2))
             Circle()
-                .fill(Color.white.opacity(isPressed ? 0.14 : 0))
+                .fill(Color.white.opacity(isPressed ? 0.12 : 0))
             Circle()
-                .strokeBorder(Color.white.opacity(isPressed ? 0.95 : 0.6), lineWidth: 1.5)
+                .strokeBorder(Color.white.opacity(isPressed ? 0.85 : 0.38), lineWidth: 1.5)
             glyphView
-                .foregroundStyle(Color.white.opacity(isPressed ? 1 : 0.92))
-                .shadow(color: .black.opacity(0.45), radius: 1.5, y: 1)
+                .foregroundStyle(Color.white.opacity(isPressed ? 0.95 : 0.66))
+                .shadow(color: .black.opacity(0.35), radius: 1.5, y: 1)
         }
         .frame(width: diameter, height: diameter)
         .scaleEffect(isPressed ? 0.92 : 1)

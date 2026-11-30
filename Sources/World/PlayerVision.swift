@@ -1,0 +1,56 @@
+import Foundation
+import simd
+
+/// How the player's view looks this frame (`AtmosphereTechnique.Vision`):
+/// - always: a slight softness toward the frame edges and a very slight shade
+///   along the bottom edge, both a touch stronger at speed (dynamic, smoothed)
+/// - a hit: a short dark-red flash at the edges, a moment of extra blur
+/// - low health (below 40 %): colour drains, the edges turn dark red and blur,
+///   and they close in on every heartbeat, faster the closer to death
+/// - wasted: almost black and white
+///
+/// Render thread.
+struct PlayerVision {
+    private var shade: Float = 0.12
+    private var blur: Float = 0.2
+    private var low: Float = 0
+    private var beatClock: Float = 0
+
+    mutating func update(deltaTime dt: Float, health: Float, sinceDamage: Float, dead: Bool,
+                         speedKmh: Float, driving: Bool, aiming: Bool, focusing: Bool) -> AtmosphereTechnique.Vision {
+        let step = min(max(dt, 0), 0.1)
+        func approach(_ value: inout Float, _ target: Float, rate: Float) {
+            value += (target - value) * min(step * rate, 1)
+        }
+        let speed = min(abs(speedKmh) / 160, 1)
+        approach(&shade, 0.12 + (driving ? 0.1 * speed : 0) + (aiming ? 0.05 : 0), rate: 2)
+        approach(&blur, 0.18 + (driving ? 0.22 * speed : 0) - (aiming || focusing ? 0.1 : 0), rate: 2.5)
+
+        let fraction = health / PlayerVitals.maxHealth
+        let lowTarget: Float = dead ? 1 : smoothstep(0.4, 0.08, fraction)
+        approach(&low, lowTarget, rate: 1.5)
+
+        // Heartbeat: a double thump ("lub-dub"), 70 → 125 bpm as health falls.
+        let bpm = 70 + 55 * low
+        beatClock = (beatClock + step * bpm / 60).truncatingRemainder(dividingBy: 1)
+        let lub = exp(-pow((beatClock - 0.08) / 0.05, 2))
+        let dub = exp(-pow((beatClock - 0.3) / 0.06, 2)) * 0.6
+        let beat = low * (lub + dub)
+
+        let flash = sinceDamage < 0.45 ? 1 - sinceDamage / 0.45 : 0
+
+        var vision = AtmosphereTechnique.Vision()
+        vision.bottomShade = shade
+        vision.edgeBlur = min(blur + 0.55 * low + 0.35 * flash, 1)
+        vision.desaturate = dead ? 0.9 : min(0.6 * low + 0.15 * flash, 0.8)
+        vision.red = min(0.5 * low * (0.75 + 0.25 * beat) + 0.45 * flash, 0.85)
+        vision.pulse = min(beat, 1)
+        vision.flash = flash
+        return vision
+    }
+
+    private func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) / (edge1 - edge0), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+}

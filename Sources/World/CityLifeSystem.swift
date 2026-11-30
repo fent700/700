@@ -299,6 +299,7 @@ final class CityLifeSystem {
                 pedestrianRigs.append(character)
                 root.simdScale = SIMD3<Float>(repeating: Float.random(in: 0.96 ... 1.04, using: &rng))
             }
+            root.addChildNode(ContactShadow.make(width: 0.95, length: 0.95, height: 0.03))
             root.simdPosition = SIMD3<Float>(0, -200, 0)
             root.isHidden = true
             root.physicsBody = Mannequin.makeBody(radius: pedestrianRadius)
@@ -1574,6 +1575,8 @@ final class CityLifeSystem {
                 wheels[k] = holder
             }
         }
+
+        root.addChildNode(ContactShadow.make(width: extents.x * 1.2, length: extents.z * 1.1))
 
         // Driving: rounded hull (like the player's chassis), so even sub-threshold
         // glancing contacts slide off the corners instead of catching.

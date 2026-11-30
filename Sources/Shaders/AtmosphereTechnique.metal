@@ -26,6 +26,8 @@ struct GdaFrame {
     float4 gdaSunColor;        // linear rgb, glow strength
     float4 gdaHaze;            // linear in-scatter rgb, extinction per metre at the ground
     float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on
+    float4 gdaVision;          // x: bottom shade, y: edge blur, z: desaturation, w: red edges
+    float4 gdaVision2;         // x: heartbeat squeeze 0…1, y: width / height, z: flash
 };
 
 struct GdaQuadIn {
@@ -181,6 +183,30 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     constexpr sampler linear(coord::normalized, filter::linear, address::clamp_to_edge);
     float4 scene = colorSampler.sample(point, in.uv);
     float3 color = scene.rgb;
+
+    // Vision: the edges of the frame are slightly soft (a lens / eye feel), more
+    // when hurt. Disc blur of the scene, weighted toward the corners; the
+    // centre stays sharp. Reflections and haze are added on top as usual.
+    float4 vision = frame.gdaVision;
+    float aspect = max(frame.gdaVision2.y, 0.5);
+    float2 fromCentre = (in.uv - 0.5) * float2(aspect, 1.0);
+    float radial = length(fromCentre) / (0.5 * length(float2(aspect, 1.0)));     // 0 centre … 1 corner
+    float squeeze = frame.gdaVision2.x;
+    float edge = smoothstep(0.42 - 0.12 * squeeze, 1.0, radial) * vision.y;
+    if (edge > 0.02) {
+        float2 texel = 1.0 / float2(float(colorSampler.get_width()), float(colorSampler.get_height()));
+        float radius = edge * 7.0;
+        float3 sum = color * 2.0;
+        float total = 2.0;
+        for (int i = 0; i < 8; i++) {
+            float angle = float(i) * 0.785398 + 0.3927;
+            float2 offset = float2(cos(angle), sin(angle)) * radius * texel;
+            sum += colorSampler.sample(linear, in.uv + offset).rgb;
+            sum += colorSampler.sample(linear, in.uv + offset * 0.45).rgb;
+            total += 2.0;
+        }
+        color = mix(color, sum / total, saturate(edge * 2.5));
+    }
     if (frame.gdaParams.x > 0.5) {
         // 3×3 tent filter over the half-resolution trace (premultiplied, so
         // averaging is correct): no per-pixel march speckle, soft water edges.
@@ -217,6 +243,18 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
         float3 inscatter = frame.gdaHaze.rgb + frame.gdaSunColor.rgb * glow;
         color = color * transmittance + inscatter * (1.0 - transmittance);
     }
+
+    // Low health / hits: colour drains, the edges go dark red and pulse with
+    // the heartbeat. Bottom shade: a very slight darkening along the bottom
+    // edge (under the controls), stronger at speed.
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = mix(color, float3(luma), saturate(vision.z));
+    float redMask = smoothstep(0.35 - 0.15 * squeeze, 1.05, radial) * vision.w;
+    color = mix(color, float3(luma * 0.55 + 0.05, luma * 0.08, luma * 0.08), saturate(redMask));
+    color *= 1.0 - smoothstep(0.55, 1.0, radial) * squeeze * 0.35;
+    color += float3(0.09, 0.0, 0.0) * frame.gdaVision2.z * smoothstep(0.3, 1.0, radial);
+    float bottom = smoothstep(0.62, 1.0, in.uv.y);
+    color *= 1.0 - vision.x * bottom * bottom;
     return half4(half3(color), half(scene.a));
 }
 

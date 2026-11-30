@@ -13,7 +13,8 @@ import SwiftUI
 ///   stars, police units and heat, then the radar.
 ///
 /// GTA 6 puts the radar bottom-left; here the left half of the screen is the
-/// thumbstick, so it stays top-right where a thumb never covers it.
+/// thumbstick, so it stays top-right where a thumb never covers it. It only
+/// shows while driving, and the thumbstick only while a thumb is on it.
 struct HUDView: View {
     let input: InputState
     @ObservedObject var model: HUDModel
@@ -56,8 +57,13 @@ struct HUDView: View {
                                         calling: snapshot.witnessCalling)
                         }
                         .padding(.top, 2)
-                        MinimapView(feed: minimap)
+                        // Radar only while driving (on foot the screen stays clear).
+                        if snapshot.mode == .driving {
+                            MinimapView(feed: minimap, size: 124)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing)))
+                        }
                     }
+                    .animation(.easeInOut(duration: 0.3), value: snapshot.mode == .driving)
                     Spacer()
                 }
                 .padding(12)

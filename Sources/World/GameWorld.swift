@@ -53,6 +53,8 @@ final class GameWorld {
     var focusGlowPeople: [SCNMaterial] = []
     var focusGlowPolice: [SCNMaterial] = []
     var focusGlow: Float = 0
+    /// Vignette, edge blur and low-health vision (composite pass).
+    var vision = PlayerVision()
 
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
@@ -341,7 +343,14 @@ final class GameWorld {
             lighting.hazeColor = environment.hazeColor
             lighting.hazeDensity = environment.hazeDensity
             lighting.reflections = reflectionsEnabled
-            AtmosphereTechnique.update(technique, camera: camera, viewport: viewport, lighting: lighting)
+            var look = AtmosphereTechnique.Vision()
+            if let player {
+                look = vision.update(deltaTime: lastDeltaTime, health: player.vitals.health,
+                                     sinceDamage: player.vitals.sinceDamage, dead: player.isDead,
+                                     speedKmh: player.vehicleSpeedKmh, driving: player.controlMode == .driving,
+                                     aiming: player.isAiming, focusing: player.vitals.isFocusing)
+            }
+            AtmosphereTechnique.update(technique, camera: camera, viewport: viewport, lighting: lighting, vision: look)
         }
         if let lens = camera.camera, abs(ambientOcclusion - appliedAmbientOcclusion) > 0.001 {
             appliedAmbientOcclusion = ambientOcclusion
