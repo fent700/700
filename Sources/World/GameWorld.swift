@@ -49,6 +49,10 @@ final class GameWorld {
     var focusVisibility: [Int: Bool] = [:]
     /// Written for the HUD overlay (markers, hit marker).
     var overlay: OverlayFeed?
+    /// Focus rim-glow materials (installed at load) and the current glow, 0 … 1.
+    var focusGlowPeople: [SCNMaterial] = []
+    var focusGlowPolice: [SCNMaterial] = []
+    var focusGlow: Float = 0
 
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
@@ -157,9 +161,16 @@ final class GameWorld {
             }
         }
         if roads != nil, let cop = assets.vehicles.first(where: GameWorld.isPoliceCar) {
-            // Cruisers are built on first call-out (render thread), then pooled.
-            police = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
+            let dispatch = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
+            police = dispatch
+            dispatch.prewarm()
+            if let model = cop.model {
+                focusGlowPolice = FocusHighlight.materials(under: [model.body] + model.wheels.map(\.mesh), library: assets.lod)
+                    .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.police) }
+            }
         }
+        focusGlowPeople = assets.peds.flatMap { $0.geometry.materials }
+            .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.people) }
         combat.police = police
         combat.isPoliceNode = { [weak self] node in
             guard let self else { return false }
@@ -233,6 +244,10 @@ final class GameWorld {
     }
 
     /// Takes a car out of the scene and the physics world (pooled police cars).
+    /// Pooled things that aren't drawn yet (police pool), to warm up at load.
+    var warmupNodes: [SCNNode] { police?.warmupNodes ?? [] }
+    func finishWarmup() { police?.finishWarmup() }
+
     func stash(_ vehicle: VehicleController) {
         guard vehicle.node.parent != nil else { return }
         scene.physicsWorld.removeBehavior(vehicle.physicsVehicle)
@@ -351,6 +366,14 @@ final class GameWorld {
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
                                     vehicles: vehicles, frustum: frustum)
         updateFocusMarkers(camera: camera, viewport: viewport, player: player)
+        // Focus rim glow on people and cruisers: fades in / out over ~0.25 s
+        // (a step per frame, so the slowed-down clock doesn't drag it out).
+        let glowTarget: Float = (player?.vitals.isFocusing == true && player?.controlMode == .onFoot) ? 1 : 0
+        if focusGlow != glowTarget {
+            focusGlow = glowTarget > focusGlow ? min(focusGlow + 0.13, 1) : max(focusGlow - 0.13, 0)
+            FocusHighlight.set(focusGlow * 0.8, on: focusGlowPeople)
+            FocusHighlight.set(focusGlow, on: focusGlowPolice)
+        }
 
         if let minimap, let player {
             let heading = smoothedMinimapHeading(player: player)

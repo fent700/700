@@ -233,11 +233,17 @@ struct AimOverlay: View {
     @State private var scratch = OverlayScratch()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !(aiming || focusing))) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !(aiming || focusing))) { timeline in
+            // The canvas must read the timeline's date: otherwise SwiftUI sees an
+            // unchanged view each tick and never redraws, so markers froze where
+            // they were when Focus started.
+            let tick = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, size in
+                _ = tick
                 feed.read(into: &scratch.snapshot)
                 draw(scratch.snapshot, in: &context, size: size)
             }
+            .id(Int(tick * 30))
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

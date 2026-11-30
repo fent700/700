@@ -157,6 +157,23 @@ final class PoliceHelicopter {
         scene.rootNode.addChildNode(pool)
     }
 
+    /// Everything it draws, for shader / texture warm-up at load.
+    var warmupNodes: [SCNNode] { [node, beam, pool] }
+
+    /// Shown (deep under the map) while the renderer prepares the scene at load,
+    /// so its materials compile then rather than when it first flies in.
+    func setWarmup(_ on: Bool) {
+        guard !isActive else { return }
+        if on {
+            node.simdPosition = SIMD3<Float>(0, -500, 0)
+            beam.simdPosition = SIMD3<Float>(0, -500, 0)
+            pool.simdPosition = SIMD3<Float>(0, -500, 0)
+        }
+        node.isHidden = !on
+        beam.isHidden = !on
+        pool.isHidden = !on
+    }
+
     func arrive(near point: SIMD3<Float>) {
         let angle = Float.random(in: 0 ..< 2 * Float.pi)
         node.simdPosition = point + SIMD3<Float>(cos(angle) * 160, altitude + 15, sin(angle) * 160)

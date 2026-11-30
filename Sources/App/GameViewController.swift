@@ -115,12 +115,15 @@ final class GameViewController: UIViewController {
         session.hud.setLoading(LoadingStatus(progress: 0.96, message: "Preparing GPU resources…"))
         let scene = world.scene
         let renderer: any SCNSceneRenderer = sceneRenderer
+        var warmup: [Any] = [scene]
+        warmup += world.warmupNodes as [Any]
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            renderer.prepare([scene]) { _ in
+            renderer.prepare(warmup) { _ in
                 continuation.resume()
             }
         }
 
+        world.finishWarmup()
         session.minimap.roads = world.roads
         attachScene()
         gameLoop.world = world

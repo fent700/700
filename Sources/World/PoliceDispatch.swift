@@ -86,6 +86,44 @@ final class PoliceDispatch {
         self.model = model
     }
 
+    /// Builds the whole pool at load: four cruisers, the two roadblock cars, the
+    /// spike strip and the helicopter, all parked out of the scene. Building
+    /// them mid-chase (geometry, physics vehicle, first-draw shader compiles)
+    /// was the hitch every time police arrived, and it used to knock the
+    /// quality governor down a tier.
+    func prewarm() {
+        while units.count < 4 {
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            car.isLocked = true
+            car.isPolice = true
+            world.stash(car)
+            units.append(Unit(car: car))
+        }
+        while blockCars.count < 2 {
+            let car = world.spawnVehicle(spec: spec, model: model, at: SIMD3<Float>(0, -300, 0), yaw: 0)
+            car.isPolice = true
+            car.isLocked = true
+            world.stash(car)
+            blockCars.append(car)
+        }
+        if spikeStrip == nil { spikeStrip = makeSpikeStrip() }
+        if helicopter == nil { helicopter = PoliceHelicopter(scene: world.scene) }
+        // Light bars are built on first use: build them now, lit, for the warm-up.
+        for car in units.map(\.car) + blockCars { car.setSiren(true) }
+        helicopter?.setWarmup(true)
+    }
+
+    /// After the load-time prepare: bars off, helicopter hidden again.
+    func finishWarmup() {
+        for car in units.map(\.car) + blockCars { car.setSiren(false) }
+        helicopter?.setWarmup(false)
+    }
+
+    /// Pooled nodes not in the scene (or hidden), for `SCNSceneRenderer.prepare` at load.
+    var warmupNodes: [SCNNode] {
+        units.map(\.car.node) + blockCars.map(\.node) + [spikeStrip].compactMap { $0 } + (helicopter?.warmupNodes ?? [])
+    }
+
     /// Police positions (cruisers and the helicopter) for the minimap during Focus.
     func blips() -> [(position: SIMD3<Float>, forward: SIMD3<Float>, air: Bool)] {
         var list: [(position: SIMD3<Float>, forward: SIMD3<Float>, air: Bool)] =

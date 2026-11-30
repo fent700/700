@@ -10,30 +10,30 @@ final class GPUTiming: @unchecked Sendable {
     static let shared = GPUTiming()
 
     private let lock = NSLock()
-    private var sum: Double = 0
-    private var peak: Double = 0
-    private var count = 0
+    private var samples: [Double] = []
     private var lastAverage: Double = 0
+
+    init() { samples.reserveCapacity(256) }
 
     func add(milliseconds: Double) {
         guard milliseconds > 0, milliseconds < 500 else { return }
         lock.withLock {
-            sum += milliseconds
-            peak = max(peak, milliseconds)
-            count += 1
+            if samples.count < 256 { samples.append(milliseconds) }
         }
     }
 
-    /// Average and worst GPU ms since the last call, or nil with no samples (the
-    /// SCNView paths and the simulator don't measure).
-    func drain() -> (average: Double, peak: Double)? {
+    /// Average, median and worst GPU ms since the last call, or nil with no
+    /// samples (the SCNView paths and the simulator don't measure). The governor
+    /// decides on the median: a shader compile or a car being built is one or
+    /// two long frames, not a GPU that can't keep up.
+    func drain() -> (average: Double, median: Double, peak: Double)? {
         lock.withLock {
-            guard count > 0 else { return nil }
-            let result = (sum / Double(count), peak)
-            lastAverage = result.0
-            sum = 0
-            peak = 0
-            count = 0
+            guard !samples.isEmpty else { return nil }
+            samples.sort()
+            let average = samples.reduce(0, +) / Double(samples.count)
+            let result = (average, samples[samples.count / 2], samples[samples.count - 1])
+            lastAverage = average
+            samples.removeAll(keepingCapacity: true)
             return result
         }
     }
@@ -54,9 +54,19 @@ final class GPUTiming: @unchecked Sendable {
 /// - GPU time per frame (MetalFX path) and the measured frame rate
 ///
 /// Output: one of four tiers. The game starts at `full`; it climbs to `high`
-/// after 20 s of GPU headroom, and steps down at once under pressure. A tier
-/// lost to frame drops is retried later each time (30 s, 60 s, 120 s, 240 s) so
-/// a borderline scene doesn't flip back and forth (each switch costs a frame).
+/// after 20 s of GPU headroom. Heat, Low Power Mode and memory step it down at
+/// once. Load (frame rate, GPU time) is judged on the *median* frame of each
+/// second, so hitches (a cruiser arriving, a shader compiling) don't count:
+/// only 5 s of genuinely slow frames (or 4 s of a GPU over budget) drop one
+/// tier, at most one step per 12 s, and load alone never goes below `reduced`
+/// (`minimal` is for heat and memory emergencies). It climbs back after 20 s
+/// of headroom; that wait doubles (to 2 min at most) only if it keeps
+/// bouncing between two tiers, and resets after 5 calm minutes.
+///
+/// Tier changes are cheap: `full`, `reduced` and `high` share the reflection
+/// map size and shadow sample count, and ambient occlusion stays on (dimmer)
+/// in `reduced`, because changing those recompiles shaders or re-filters the
+/// sky, and the hitch from switching used to cause the next drop.
 ///
 /// | tier    | trigger                              | shadows             | traffic | peds | render | LOD   | AO | reflections |
 /// |---------|--------------------------------------|---------------------|---------|------|--------|-------|----|-------------|
@@ -126,13 +136,21 @@ final class PerformanceGovernor: @unchecked Sendable {
     /// Cap from frame drops / GPU load (moves one tier at a time).
     private var loadTier: Tier = .full
     private var lastSample: TimeInterval = -1
-    private var lowFrameTime: Float = 0
+    private var slowTime: Float = 0
     private var heavyGPUTime: Float = 0
     private var goodTime: Float = 0
-    /// How long the load must stay good before climbing again; doubles after each drop.
+    /// How long the load must stay good before climbing again (doubles when bouncing).
     private var climbWait: Float = 20
     private var calmTime: Float = 0
     private var elapsed: Float = 0
+    /// No load step for this long after the last one (or after a tier switch).
+    private var loadCooldown: Float = 0
+    private var lastClimbAt: Float = -1000
+    private var lastDropAt: Float = -1000
+    /// Real frame intervals since the last sample (seconds).
+    private var frameIntervals: [Float] = []
+    private var lastFrameAt: TimeInterval = -1
+    private(set) var medianFrameMilliseconds: Float = 0
     private(set) var thermalState: ProcessInfo.ThermalState = .nominal
     private(set) var footprintMB = 0
     /// What the OS will still allocate to us (MB), or nil where unknown.
@@ -190,8 +208,8 @@ final class PerformanceGovernor: @unchecked Sendable {
                           shadowSamples: settings.shadowSamples, shadowMapSize: settings.shadowMapSize,
                           traffic: 8, pedestrians: 12,
                           renderScale: max(settings.renderScale * 0.9, 0.6), lodScale: 0.8,
-                          cloudOctaves: 3, reflectionResolution: max(settings.iblResolution / 2, 128),
-                          ambientOcclusion: 0, lightShafts: 0.7)
+                          cloudOctaves: 3, reflectionResolution: settings.iblResolution,
+                          ambientOcclusion: 0.45, lightShafts: 0.7)
         case .minimal:
             return Budget(tier: .minimal, shadowDistance: min(25, settings.maxShadowDistance),
                           shadowSamples: max(settings.shadowSamples / 2, 1), shadowMapSize: 1024,
@@ -205,6 +223,12 @@ final class PerformanceGovernor: @unchecked Sendable {
     /// Call every frame on the render thread. Returns a budget only when the tier changes.
     func evaluate(time: TimeInterval, deltaTime: Float, fps: Int) -> Budget? {
         elapsed += deltaTime
+        if lastFrameAt >= 0 {
+            let interval = Float(time - lastFrameAt)
+            // Gaps over a second are the app pausing, not rendering.
+            if interval > 0, interval < 1, frameIntervals.count < 256 { frameIntervals.append(interval) }
+        }
+        lastFrameAt = time
         let dirty = lock.withLock { () -> Bool in
             defer { thermalDirty = false }
             return thermalDirty
@@ -212,6 +236,13 @@ final class PerformanceGovernor: @unchecked Sendable {
         guard dirty || time - lastSample >= 1 else { return nil }
         let step = lastSample < 0 ? 0 : Float(min(time - lastSample, 2))
         lastSample = time
+        var medianFrame: Float = 1 / Float(GameConfig.targetFramesPerSecond)
+        if frameIntervals.count >= 8 {
+            frameIntervals.sort()
+            medianFrame = frameIntervals[frameIntervals.count / 2]
+        }
+        frameIntervals.removeAll(keepingCapacity: true)
+        medianFrameMilliseconds = medianFrame * 1000
 
         let info = ProcessInfo.processInfo
         thermalState = info.thermalState
@@ -247,26 +278,36 @@ final class PerformanceGovernor: @unchecked Sendable {
         }
         if warnedRecently { pressure = max(pressure, .reduced) }
 
-        // Load: frame drops or a GPU running out of time push one tier down; GPU
-        // headroom lets it climb back. Without GPU timing, never above `full`.
+        // Load, from the median frame of the last second (spikes ignored).
+        // Slow frames or a GPU out of time push one tier down, never below
+        // `reduced`; headroom lets it climb back. Without GPU timing, never
+        // above `full`.
+        loadCooldown = max(loadCooldown - step, 0)
         if elapsed > 10 {
-            let dropping = fps > 0 && fps < GameConfig.targetFramesPerSecond - 2
-            let heavy = (gpu?.average ?? 0) > PerformanceGovernor.shedGPUMilliseconds
-            lowFrameTime = dropping ? lowFrameTime + step : 0
+            let target = 1 / Float(GameConfig.targetFramesPerSecond)
+            let slow = medianFrame > target * 1.12            // most frames under ~27 FPS
+            let heavy = (gpu?.median ?? 0) > PerformanceGovernor.shedGPUMilliseconds
+            slowTime = slow ? slowTime + step : 0
             heavyGPUTime = heavy ? heavyGPUTime + step : 0
-            if lowFrameTime >= 4 || heavyGPUTime >= 3 {
-                loadTier = min(Tier(rawValue: loadTier.rawValue + 1) ?? .minimal, .minimal)
-                lowFrameTime = 0
+            if loadCooldown <= 0, loadTier < .reduced, slowTime >= 5 || heavyGPUTime >= 4 {
+                loadTier = Tier(rawValue: loadTier.rawValue + 1) ?? .reduced
+                slowTime = 0
                 heavyGPUTime = 0
                 goodTime = 0
-                climbWait = min(climbWait * 2, 240)
+                loadCooldown = 12
+                // Bouncing (dropped soon after climbing): wait longer next time.
+                if elapsed - lastClimbAt < 90 { climbWait = min(climbWait * 2, 120) }
+                lastDropAt = elapsed
             } else {
-                let roomy = gpu.map { $0.average < PerformanceGovernor.climbGPUMilliseconds } ?? (loadTier > .full)
-                goodTime = !dropping && roomy ? goodTime + step : 0
+                let roomy = gpu.map { $0.median < PerformanceGovernor.climbGPUMilliseconds } ?? (loadTier > .full)
+                goodTime = !slow && roomy ? goodTime + step : 0
                 if goodTime >= climbWait, loadTier > .high {
                     loadTier = Tier(rawValue: loadTier.rawValue - 1) ?? .high
                     goodTime = 0
+                    lastClimbAt = elapsed
+                    loadCooldown = 4
                 }
+                if elapsed - lastDropAt > 300 { climbWait = 20 }
             }
         }
 
@@ -274,13 +315,15 @@ final class PerformanceGovernor: @unchecked Sendable {
         if desired > tier {
             tier = desired
             calmTime = 0
+            loadCooldown = max(loadCooldown, 3)       // the switch itself costs a frame or two
             return budget(for: tier)
         }
         if desired < tier {
             calmTime += step
-            if calmTime >= 15 {
+            if calmTime >= 10 {
                 tier = Tier(rawValue: tier.rawValue - 1) ?? .high
                 calmTime = 0
+                loadCooldown = max(loadCooldown, 3)
                 return budget(for: tier)
             }
         } else {
