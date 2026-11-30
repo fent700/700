@@ -166,10 +166,9 @@ final class GameWorld {
             let dispatch = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
             police = dispatch
             dispatch.prewarm()
-            if let model = cop.model {
-                focusGlowPolice = FocusHighlight.materials(under: [model.body] + model.wheels.map(\.mesh), library: assets.lod)
-                    .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.police) }
-            }
+            let model = cop.model
+            focusGlowPolice = FocusHighlight.materials(under: [model.body] + model.wheels.map(\.mesh), library: assets.lod)
+                .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.police) }
         }
         focusGlowPeople = assets.peds.flatMap { $0.geometry.materials }
             .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.people) }
