@@ -508,6 +508,18 @@ final class VehicleController: Drivable {
         if contactShadow.isHidden != tipped { contactShadow.isHidden = tipped }
     }
 
+    /// Screenshot tour: rolled onto its roof where it stands.
+    func debugRollOver() {
+        let position = node.presentation.simdWorldPosition
+        let facing = forwardDirection
+        node.simdPosition = position + SIMD3<Float>(0, 1.6, 0)
+        node.simdOrientation = simd_quatf(angle: Float.pi * 0.97, axis: facing)
+            * simd_quatf(angle: atan2(facing.x, facing.z), axis: SIMD3<Float>(0, 1, 0))
+        node.physicsBody?.velocity = SCNVector3Zero
+        node.physicsBody?.angularVelocity = SCNVector4Zero
+        node.physicsBody?.resetTransform()
+    }
+
     /// Put back on its wheels (respawn, reuse from a pool).
     func clearFlip() {
         flippedTime = 0

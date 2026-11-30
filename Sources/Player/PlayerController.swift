@@ -1260,6 +1260,12 @@ final class PlayerController {
         }
     }
 
+    /// Screenshot tour: straight into the driver's seat of `vehicle`.
+    func debugBoard(_ vehicle: any Drivable) {
+        forceOnFoot()
+        finishEntering(vehicle)
+    }
+
     private func finishEntering(_ vehicle: any Drivable) {
         avatar.deactivate()
         vehicle.input = .neutral

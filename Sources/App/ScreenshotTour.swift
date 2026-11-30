@@ -263,6 +263,37 @@ final class ScreenshotTour {
             c.world.police?.standDownAll()
             c.player.debugHeal()
         })
+        // A rolled car: pedals gone, only Exit left.
+        list.append(Step(name: "car-rolled-over", settle: 3.5) { c in
+            c.world.environment.timeOfDay.setHour(15.5)
+            let p = c.player.focusPosition
+            let car = c.world.vehicles.vehicles
+                .compactMap { $0 as? VehicleController }
+                .filter { !$0.isPolice && $0.node.parent != nil }
+                .min { simd_distance($0.worldPosition, p) < simd_distance($1.worldPosition, p) }
+            if let car {
+                c.world.unstash(car, at: SIMD3<Float>(road + 1.5, 0, 40), yaw: 0)
+                c.player.debugBoard(car)
+                car.debugRollOver()
+                c.player.cameraRig.setOrbit(yaw: 0.9, pitch: -0.25)
+            }
+        })
+        list.append(Step(name: "wheel-slowmo-blur", settle: 0.8) { c in
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 30), heading: Float.pi, cameraPitch: -0.1)
+            c.player.debugWheelSlot = 7
+        })
+        list.append(Step(name: "focus-grey", settle: 1.0) { c in
+            c.player.debugWheelSlot = -1
+            c.player.debugSetWeapon(.pistol)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 7)
+            c.player.debugStartFocus()
+        })
+        list.append(Step(name: "night-lamp-pools", settle: 3) { c in
+            c.player.debugEndFocus()
+            c.player.debugSetWeapon(.none)
+            c.world.environment.timeOfDay.setHour(22.2)
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 140), heading: Float.pi, cameraPitch: -0.04)
+        })
         return list
     }
 
