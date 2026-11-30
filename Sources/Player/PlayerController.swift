@@ -343,6 +343,8 @@ final class PlayerController {
 
     /// Screenshot tour: draw the weapon wheel (-1 closed, 0…5 highlighted, 6 open).
     var debugWheelSlot = -1
+    /// Screenshot tour: hold the pistol up without firing.
+    var debugAimOnly = false
 
     func debugSetWeapon(_ weapon: CharacterRig.Weapon) {
         guard avatar.hasWeapons || weapon == .none else { return }
@@ -822,7 +824,7 @@ final class PlayerController {
 
         switch avatar.weapon {
         case .pistol:
-            if input.attackHeld || input.attackPressed {
+            if input.attackHeld || input.attackPressed || debugAimOnly {
                 aimHold = 0.35
             } else {
                 aimHold -= dt

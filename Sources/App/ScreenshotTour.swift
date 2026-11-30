@@ -208,6 +208,60 @@ final class ScreenshotTour {
         list.append(Step(name: "container-yard-day", settle: 3) { c in
             c.world.environment.timeOfDay.setHour(11.5)
         })
+        // Cover lots (crates, pallets, barriers, dumpster), daytime motes near plants.
+        list.append(Step(name: "cover-lot", settle: 2.5) { c in
+            c.world.environment.timeOfDay.setHour(16.8)
+            if let barrier = c.world.coverPoints.first(where: { abs($0.height - 0.81) < 0.01 }),
+               let roads = c.world.roads {
+                // Stand on the sidewalk outside the lot, looking in (lots face their nearest street).
+                let p = barrier.center
+                let block = roads.blockCenters[roads.nearestBlock(to: SIMD2<Float>(p.x, p.z))]
+                let rel = SIMD2<Float>(p.x - block.x, p.z - block.y)
+                let out = abs(rel.x) > abs(rel.y) ? SIMD3<Float>(rel.x > 0 ? 1 : -1, 0, 0)
+                                                  : SIMD3<Float>(0, 0, rel.y > 0 ? 1 : -1)
+                let at = p + out * 4.5
+                c.player.debugTeleport(to: SIMD3<Float>(at.x, 0.2, at.z), heading: atan2(-out.x, -out.z), cameraPitch: -0.2)
+            }
+        })
+        list.append(Step(name: "weapon-wheel", settle: 0.8) { c in
+            c.player.debugTeleport(to: SIMD3<Float>(6, 0.15, 9), heading: 0.6, cameraPitch: -0.12)
+            c.player.debugWheelSlot = 1
+        })
+        list.append(Step(name: "gunpoint-hands-up", settle: 1.6) { c in
+            c.player.debugWheelSlot = -1
+            c.player.debugSetWeapon(.pistol)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 5.5)
+            c.player.debugAimOnly = true
+        })
+        list.append(Step(name: "stab-hold-side", settle: 0.9, setup: { c in
+            c.player.debugAimOnly = false
+            c.player.debugSetWeapon(.knife)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 1.3)
+        }, attack: true))
+        list.append(Step(name: "fist-fight", settle: 1.4) { c in
+            c.player.debugSetWeapon(.none)
+            ScreenshotTour.faceNearestPedestrian(c, distance: 1.6)
+            c.world.cityLife?.debugStartFight(near: c.player.focusPosition)
+        })
+        // Three stars on foot: cruisers pull up, officers get out and take cover.
+        list.append(Step(name: "officers-arrive", settle: 9) { c in
+            c.player.debugHeal()
+            c.player.debugTeleport(to: SIMD3<Float>(road + 0.5, 0, 60), heading: Float.pi, cameraPitch: -0.1)
+            c.world.wanted.debugSet(stars: 3, at: c.player.focusPosition)
+        })
+        list.append(Step(name: "officers-cover", settle: 2.5) { c in
+            c.player.debugHeal()
+            ScreenshotTour.facePolice(c)
+        })
+        list.append(Step(name: "threat-glow", settle: 1.6) { c in
+            c.player.debugHeal()
+            ScreenshotTour.facePolice(c, turn: Float.pi * 0.62)
+        })
+        list.append(Step(name: "standoff-over", settle: 2) { c in
+            c.world.wanted.debugSet(stars: 0)
+            c.world.police?.standDownAll()
+            c.player.debugHeal()
+        })
         return list
     }
 
@@ -222,6 +276,17 @@ final class ScreenshotTour {
         out = simd_length(out) > 0.1 ? simd_normalize(out) : SIMD2<Float>(1, 0)
         let at = SIMD3<Float>(p.x + out.x * distance, 0.15, p.z + out.y * distance)
         c.player.debugTeleport(to: at, heading: atan2(-out.x, -out.y), cameraPitch: -0.12)
+    }
+
+    /// Turns the camera toward the nearest police unit (plus `turn` radians).
+    private static func facePolice(_ c: Context, turn: Float = 0) {
+        let p = c.player.focusPosition
+        guard let nearest = c.world.police?.blips().filter({ !$0.air })
+            .min(by: { simd_distance($0.position, p) < simd_distance($1.position, p) }) else { return }
+        var d = nearest.position - p
+        d.y = 0
+        guard simd_length(d) > 1 else { return }
+        c.player.cameraRig.setOrbit(yaw: atan2(-d.x, -d.z) + turn, pitch: -0.12)
     }
 
     /// Stands the player at the nearest AI car's driver door and starts a carjack.

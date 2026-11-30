@@ -2267,6 +2267,20 @@ extension CityLifeSystem {
         return true
     }
 
+    /// Screenshot tour: the nearest standing pedestrian squares up to the player.
+    @discardableResult
+    func debugStartFight(near point: SIMD3<Float>) -> Bool {
+        guard let i = nearestPedestrian(to: point, beyond: 0.5) else { return false }
+        endCrossing(i)
+        pedestrians[i].fighter = true
+        pedestrians[i].mode = .fighting
+        pedestrians[i].timer = 12
+        pedestrians[i].attackTimer = 0.6
+        pedestrians[i].punchTime = -1
+        pedestrians[i].fleeFrom = point
+        return true
+    }
+
     /// The nearest driving AI car to `point` (screenshot tour).
     func nearestTrafficCar(to point: SIMD3<Float>) -> Int? {
         var best: Int?
