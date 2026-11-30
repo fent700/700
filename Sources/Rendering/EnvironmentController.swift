@@ -68,6 +68,9 @@ final class EnvironmentController {
     private(set) var hazeColor = SIMD3<Float>(0.6, 0.62, 0.66)
     private(set) var hazeDensity: Float = 0.0022
     private(set) var sunGlow: Float = 0.6
+    /// 0 … ~0.85: cloud in front of the sun (light shafts, road streak, glare follow it).
+    private(set) var cloudOcclusion: Float = 0
+    private var baseShadowSoftness: Float = 2.5
 
     // Last values pushed to SceneKit (colours are rebuilt only when these move).
     private var appliedKey = SIMD4<Float>(repeating: -1)
@@ -81,6 +84,7 @@ final class EnvironmentController {
         self.settings = settings
         self.timeOfDay = timeOfDay
         reflectionResolution = settings.iblResolution
+        baseShadowSoftness = settings.shadowSoftness
 
         sun = EnvironmentController.makeSunNode(settings: settings)
         fill = EnvironmentController.makeFillNode()
@@ -191,17 +195,25 @@ final class EnvironmentController {
         duskLift = TimeOfDay.smoothstep(18.3, 19.2, hour) * (1 - TimeOfDay.smoothstep(20.4, 21.2, hour))
         goldenHour = TimeOfDay.smoothstep(16.6, 17.8, hour) * (1 - TimeOfDay.smoothstep(19.6, 20.4, hour))
 
+        // Clouds over the sun: direct light drops (to ~30 %), shadows go faint and
+        // soft, the haze glow and light shafts fade; a heavy sky mutes it all a bit.
+        let occlusion = state.sunOcclusion
+        cloudOcclusion = occlusion
+        let overcast = max(state.coverage - 0.55, 0) * 0.5 * state.sunVisibility
+        let direct = (1 - 0.82 * occlusion) * (1 - overcast)
         // Key light.
         if let light = sun.light {
-            let key = SIMD4<Float>(state.lightColor, state.lightIntensity)
+            let key = SIMD4<Float>(state.lightColor, state.lightIntensity * direct)
             if changed(key, appliedKey, colorTolerance: 0.004, scalarTolerance: 2) {
                 appliedKey = key
                 light.color = ProceduralTextures.color(state.lightColor)
-                light.intensity = CGFloat(state.lightIntensity)
+                light.intensity = CGFloat(state.lightIntensity * direct)
+                // Wider penumbra under thin cloud.
+                light.shadowRadius = CGFloat(baseShadowSoftness * (1 + 2.5 * occlusion))
             }
             // Shadow opacity: strong, crisp-edged sun shadows by day (up to 88 %),
             // a little softer at dusk so shaded cars / roads don't crush to black.
-            let opacity = 0.42 + 0.46 * state.sunVisibility * (1 - 0.3 * duskLift)
+            let opacity = (0.42 + 0.46 * state.sunVisibility * (1 - 0.3 * duskLift)) * (1 - 0.7 * occlusion)
             if abs(opacity - appliedShadow) > 0.004 {
                 appliedShadow = opacity
                 light.shadowColor = UIColor(white: 0, alpha: CGFloat(opacity))
@@ -220,7 +232,9 @@ final class EnvironmentController {
         let up: SIMD3<Float> = abs(travel.y) > 0.98 ? SIMD3<Float>(0, 0, -1) : SIMD3<Float>(0, 1, 0)
         sun.simdLook(at: sun.simdPosition + travel, up: up, localFront: SIMD3<Float>(0, 0, -1))
         // Wet-road streak: the key light, scaled to emission units (≈ lux / 1000).
-        AsphaltSurfaceShader.setLight(towardLight: -travel, color: state.lightColor * (state.lightIntensity / 1000 * 1.3))
+        AsphaltSurfaceShader.setLight(towardLight: -travel,
+                                      color: state.lightColor * (state.lightIntensity / 1000 * 1.3)
+                                          * (1 - 0.85 * state.sunOcclusion))
         // What puddles mirror: the sky gradient, the skyline below it, neon at night.
         let skyline = palette.horizon * 0.22 + palette.ground * 0.35 + palette.ambient * 0.04
         AsphaltSurfaceShader.setSky(zenith: palette.zenith * 1.25, horizon: palette.horizon * 1.35,
@@ -230,8 +244,9 @@ final class EnvironmentController {
         // warmer, dimmer flat bounce.
         let cool = simd_mix(palette.zenith * 2.2, SIMD3<Float>(0.62, 0.68, 0.82), SIMD3<Float>(repeating: 0.6))
         let skyColor = simd_clamp(cool, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
-        // Fills are dimmer in full sun, so shadows read darker and crisper.
-        let fillScale = 1 - 0.28 * state.sunVisibility
+        // Fills are dimmer in full sun, so shadows read darker and crisper; under
+        // cloud the sky takes over as the light source (flatter, brighter fill).
+        let fillScale = 1 - 0.28 * state.sunVisibility * (1 - occlusion) + 0.14 * occlusion
         let sky = SIMD4<Float>(skyColor, palette.ambientIntensity * 0.85 * fillScale)
         if let light = skyFill.light, changed(sky, appliedSky, colorTolerance: 0.004, scalarTolerance: 1) {
             appliedSky = sky
@@ -269,7 +284,7 @@ final class EnvironmentController {
         let linearHaze = SIMD3<Float>(pow(haze.x, 2.2), pow(haze.y, 2.2), pow(haze.z, 2.2))
         hazeColor = linearHaze * (1 - 0.55 * darkness) + SIMD3<Float>(0.03, 0.026, 0.03) * darkness
         hazeDensity = 0.0019 + 0.0018 * humid + 0.0004 * darkness
-        sunGlow = (0.45 + 0.7 * humid) * (1 - darkness)
+        sunGlow = (0.45 + 0.7 * humid) * (1 - darkness) * (1 - 0.85 * occlusion)
         // Brighter, higher-contrast reflections on paint, chrome and glass.
         scene.lightingEnvironment.intensity = CGFloat(palette.iblIntensity * 1.3)
     }

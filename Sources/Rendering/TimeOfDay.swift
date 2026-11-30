@@ -62,6 +62,10 @@ final class TimeOfDay: @unchecked Sendable {
         let lightColor: SIMD3<Float>
         let lightIntensity: Float
         let seconds: Float
+        /// Cloud cover 0.15 (a few puffs) … 0.8 (mostly overcast), drifting over minutes.
+        var coverage: Float = 0.48
+        /// How much of the sun is behind cloud right now, 0 … ~0.85.
+        var sunOcclusion: Float = 0
     }
 
     private let lock = NSLock()
@@ -71,6 +75,17 @@ final class TimeOfDay: @unchecked Sendable {
     private let cycles: Bool
     /// fbm octaves per cloud layer in SkyDome.metal (thermal governor: 5 → 3 → 2).
     private var cloudOctaves: Float = 5
+    /// Cached sun occlusion (re-evaluated ~10 times a second) and smoothed.
+    private var sunOcclusion: Float = 0
+    private var occlusionAge: Float = 99
+    static let cloudSpeed: Float = 0.006
+    static let cloudOpacity: Float = 0.85
+
+    /// Weather: cover drifts slowly between scattered cumulus and nearly overcast.
+    static func coverage(at seconds: Float) -> Float {
+        let c = 0.44 + 0.2 * sin(seconds * 0.0021) + 0.11 * sin(seconds * 0.0057 + 1.3)
+        return min(max(c, 0.15), 0.8)
+    }
 
     init(startHour: Float, dayLengthMinutes: Float, cycles: Bool) {
         currentHour = startHour.truncatingRemainder(dividingBy: 24)
@@ -90,11 +105,22 @@ final class TimeOfDay: @unchecked Sendable {
     }
 
     func advance(by deltaTime: Float) {
-        lock.withLock {
+        let (hour, time, octaves, age) = lock.withLock { () -> (Float, Float, Float, Float) in
             seconds = (seconds + deltaTime).truncatingRemainder(dividingBy: 100_000)
             if cycles {
                 currentHour = (currentHour + deltaTime * hoursPerSecond).truncatingRemainder(dividingBy: 24)
             }
+            occlusionAge += deltaTime
+            return (currentHour, seconds, cloudOctaves, occlusionAge)
+        }
+        guard age > 0.1 else { return }
+        // Is a cloud in front of the sun? (Same field the sky draws.)
+        let target = CloudField.sunOcclusion(toSun: TimeOfDay.sunDirection(at: hour), time: time * TimeOfDay.cloudSpeed,
+                                             coverage: TimeOfDay.coverage(at: time), octaves: Int(octaves + 0.5),
+                                             opacity: TimeOfDay.cloudOpacity)
+        lock.withLock {
+            occlusionAge = 0
+            sunOcclusion += (target - sunOcclusion) * 0.35
         }
     }
 
@@ -116,9 +142,13 @@ final class TimeOfDay: @unchecked Sendable {
             lightTravel = -simd_normalize(SIMD3<Float>(-toSun.x, 0.55, -toSun.z))
             lightColor = SIMD3<Float>(0.55, 0.65, 1.0)
         }
-        return State(hour: hour, palette: palette, toSun: toSun, sunVisibility: visibility,
-                     lightTravel: lightTravel, lightColor: lightColor,
-                     lightIntensity: max(sunLux, moonLux), seconds: time)
+        let occlusion = lock.withLock { sunOcclusion }
+        var state = State(hour: hour, palette: palette, toSun: toSun, sunVisibility: visibility,
+                          lightTravel: lightTravel, lightColor: lightColor,
+                          lightIntensity: max(sunLux, moonLux), seconds: time)
+        state.coverage = TimeOfDay.coverage(at: time)
+        state.sunOcclusion = occlusion * visibility
+        return state
     }
 
     func skyUniforms() -> SkyUniforms {
@@ -130,9 +160,9 @@ final class TimeOfDay: @unchecked Sendable {
                            horizon: SIMD4<Float>(p.horizon, 0),
                            ground: SIMD4<Float>(p.ground, 0),
                            sunColor: SIMD4<Float>(p.sun, 0.012),
-                           cloudLit: SIMD4<Float>(p.cloudLit, 0.48),
-                           cloudShade: SIMD4<Float>(p.cloudShade, 0.85),
-                           params: SIMD4<Float>(s.seconds, 0.006, p.stars, p.mie),
+                           cloudLit: SIMD4<Float>(p.cloudLit, s.coverage),
+                           cloudShade: SIMD4<Float>(p.cloudShade, TimeOfDay.cloudOpacity),
+                           params: SIMD4<Float>(s.seconds, TimeOfDay.cloudSpeed, p.stars, p.mie),
                            shaping: SIMD4<Float>(3.2, 1.0, octaves, 0))
     }
 

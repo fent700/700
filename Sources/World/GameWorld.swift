@@ -486,7 +486,7 @@ final class GameWorld {
                 let onScreen = 1 - TimeOfDay.smoothstep(0.9, 1.7, max(abs(ndc.x), abs(ndc.y)))
                 let low = 1 - TimeOfDay.smoothstep(0.3, 0.8, toSun.y)
                 let strength = onScreen * environment.sunVisibility * (1 - environment.darkness)
-                    * (0.4 + 0.6 * low) * lightShaftScale
+                    * (0.4 + 0.6 * low) * lightShaftScale * (1 - environment.cloudOcclusion)
                 state.color = environment.sunColor * strength
             }
         }

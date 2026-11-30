@@ -45,8 +45,16 @@ struct GDASkyUniforms {
     float4 shaping;     // x horizon sharpness, y exposure, z fbm octaves
 };
 
+// Integer lattice hash, bit-for-bit the same as `CloudField.hash` in Swift (the
+// CPU works out when a cloud covers the sun from the same field you see).
 static float gda_hash(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+    int2 i = int2(clamp(p, float2(-1000000.0), float2(1000000.0))) + int2(32768);
+    uint2 q = uint2(i);
+    uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u);
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h) * (1.0 / 4294967295.0);
 }
 
 static float gda_noise(float2 p) {
