@@ -1,27 +1,31 @@
 import SwiftUI
 import simd
 
-/// GTA-style radar: rounded square, heading-up (the camera's view direction
-/// points up), with the road grid, beach and ocean, the player arrow in the
-/// centre, AI traffic (amber car-shaped blips pointing the way they drive,
-/// fading toward the rim) and parked-car blips, and a north marker on the rim.
-/// Zooms out with speed.
+/// Radar: a wide rounded rectangle of soft, translucent grey map (light
+/// roads, pale blocks, muted sand and sea), heading-up (the camera's view
+/// direction points up), the player as a dark disc with a white arrow a
+/// little below the middle so more of the road ahead shows, quiet traffic
+/// ticks, police blips, an N marker on the rim and the speed in small type
+/// in the top-left corner. Zooms out with speed.
 ///
 /// Redraws at up to 30 Hz, whenever the game loop has written a new frame:
 /// `MinimapTicker` bumps an observed `tick`, which this view reads, so only the
 /// map's Canvas is invalidated. Reads go into a reused buffer (no allocation).
 struct MinimapView: View {
     let feed: MinimapFeed
-    var size: CGFloat = 150
+    var width: CGFloat = 196
+    var height: CGFloat = 116
 
     @State private var ticker = MinimapTicker()
     @State private var scratch = MinimapScratch()
 
-    private static let land = Color(red: 0.13, green: 0.16, blue: 0.17)
-    private static let block = Color(red: 0.17, green: 0.2, blue: 0.21)
-    private static let road = Color(red: 0.62, green: 0.65, blue: 0.68)
-    private static let sand = Color(red: 0.62, green: 0.55, blue: 0.38)
-    private static let sea = Color(red: 0.16, green: 0.36, blue: 0.55)
+    private static let land = Color(white: 0.3).opacity(0.86)
+    private static let block = Color(white: 0.4).opacity(0.9)
+    private static let road = Color(white: 0.8)
+    private static let sand = Color(red: 0.56, green: 0.53, blue: 0.46)
+    private static let sea = Color(red: 0.3, green: 0.45, blue: 0.57)
+    /// Where the player sits, as a fraction of the height from the top.
+    private static let playerY: CGFloat = 0.62
 
     var body: some View {
         let tick = ticker.tick
@@ -32,13 +36,13 @@ struct MinimapView: View {
         }
         .onAppear { ticker.start(feed: feed) }
         .onDisappear { ticker.stop() }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.black.opacity(0.55), lineWidth: 3)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+        .shadow(color: .black.opacity(0.25), radius: 5, y: 1)
     }
 
     private func draw(_ snapshot: MinimapFeed.Snapshot, roads: RoadNetwork?,
@@ -47,16 +51,17 @@ struct MinimapView: View {
         context.fill(Path(rect), with: .color(MinimapView.land))
         guard snapshot.isLive else { return }
 
-        // Metres visible from the centre to the edge: 85 m standing, up to 170 m at speed.
-        let radius = CGFloat(85 + min(max(snapshot.speedKmh, 0), 170) * 0.5)
+        // Metres visible from the player to the side edges: 80 m standing, up to 160 m at speed.
+        let radius = CGFloat(80 + min(max(snapshot.speedKmh, 0), 160) * 0.5)
         let scale = (size.width / 2) / radius
+        let origin = CGPoint(x: size.width / 2, y: size.height * MinimapView.playerY)
         let forward = snapshot.cameraForward
         // World x → canvas x, world z → canvas y is an unmirrored top-down view;
         // rotate so the camera's forward ends up pointing up the screen.
         let rotation = -Double.pi / 2 - Double(atan2(forward.y, forward.x))
 
         var world = context
-        world.translateBy(x: size.width / 2, y: size.height / 2)
+        world.translateBy(x: origin.x, y: origin.y)
         world.rotate(by: .radians(rotation))
         world.scaleBy(x: scale, y: scale)
         world.translateBy(x: CGFloat(-snapshot.player.x), y: CGFloat(-snapshot.player.y))
@@ -87,7 +92,8 @@ struct MinimapView: View {
                 grid.move(to: CGPoint(x: -reach, y: l))
                 grid.addLine(to: CGPoint(x: reach, y: l))
             }
-            world.stroke(grid, with: .color(MinimapView.road), lineWidth: CGFloat(roads.roadWidth) * 0.8)
+            world.stroke(grid, with: .color(MinimapView.road.opacity(0.35)), lineWidth: CGFloat(roads.roadWidth) * 1.05)
+            world.stroke(grid, with: .color(MinimapView.road), lineWidth: CGFloat(roads.roadWidth) * 0.7)
         }
 
         // Wanted area: the red search zone (pulsing) or a faint area round a reported crime.
@@ -115,36 +121,32 @@ struct MinimapView: View {
         let toScreen: (Float, Float) -> CGPoint = { x, z in
             let dx = Double(x - snapshot.player.x), dz = Double(z - snapshot.player.y)
             let c = cos(rotation), s = sin(rotation)
-            return CGPoint(x: Double(size.width) / 2 + (dx * c - dz * s) * Double(scale),
-                           y: Double(size.height) / 2 + (dx * s + dz * c) * Double(scale))
+            return CGPoint(x: Double(origin.x) + (dx * c - dz * s) * Double(scale),
+                           y: Double(origin.y) + (dx * s + dz * c) * Double(scale))
         }
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let center = origin
         let edge = Double(size.width) / 2
         for blip in snapshot.blips {
             let p = toScreen(blip.x, blip.z)
             guard rect.insetBy(dx: -4, dy: -4).contains(p) else { continue }
             switch blip.kind {
             case .traffic:
-                // A small car pointing the way it drives; amber so it reads on the grey roads.
+                // Quiet: a small grey tick pointing the way it drives.
                 let reach = hypot(Double(p.x - center.x), Double(p.y - center.y)) / edge
-                let opacity = 1 - 0.45 * min(max((reach - 0.55) / 0.45, 0), 1)
+                let opacity = 0.75 - 0.4 * min(max((reach - 0.55) / 0.45, 0), 1)
                 let angle = Double(atan2(blip.hz, blip.hx)) + rotation
                 var car = Path()
-                car.move(to: CGPoint(x: 5, y: 0))
-                car.addLine(to: CGPoint(x: 2, y: -2.8))
-                car.addLine(to: CGPoint(x: -4, y: -2.8))
-                car.addLine(to: CGPoint(x: -4, y: 2.8))
-                car.addLine(to: CGPoint(x: 2, y: 2.8))
+                car.move(to: CGPoint(x: 3.5, y: 0))
+                car.addLine(to: CGPoint(x: -3, y: -2.2))
+                car.addLine(to: CGPoint(x: -3, y: 2.2))
                 car.closeSubpath()
                 var marker = context
                 marker.translateBy(x: p.x, y: p.y)
                 marker.rotate(by: .radians(angle))
-                marker.fill(car, with: .color(Color(red: 1.0, green: 0.72, blue: 0.2).opacity(opacity)))
-                marker.stroke(car, with: .color(.black.opacity(0.75 * opacity)), lineWidth: 1)
+                marker.fill(car, with: .color(Color(white: 0.18).opacity(opacity)))
             case .parkedCar:
-                let square = Path(roundedRect: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8), cornerRadius: 2)
-                context.fill(square, with: .color(Color(red: 0.3, green: 0.6, blue: 1)))
-                context.stroke(square, with: .color(.black.opacity(0.6)), lineWidth: 1)
+                let square = Path(roundedRect: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6), cornerRadius: 1.5)
+                context.fill(square, with: .color(Color(red: 0.35, green: 0.62, blue: 1).opacity(0.9)))
             case .pedestrian:
                 context.fill(Path(ellipseIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)),
                              with: .color(.white.opacity(0.5)))
@@ -165,28 +167,42 @@ struct MinimapView: View {
             }
         }
 
-        // North marker on the rim (world north = -z).
+        // North marker where the north direction leaves the rectangle (world north = -z).
         let northAngle = rotation - Double.pi / 2      // direction of world (0, -1) on screen
-        let rimRadius = Double(size.width) / 2 - 12
-        let n = CGPoint(x: Double(size.width) / 2 + cos(northAngle) * rimRadius,
-                        y: Double(size.height) / 2 + sin(northAngle) * rimRadius)
-        context.fill(Path(ellipseIn: CGRect(x: n.x - 8, y: n.y - 8, width: 16, height: 16)),
-                     with: .color(.black.opacity(0.65)))
-        context.draw(Text("N").font(.system(size: 10, weight: .heavy)).foregroundColor(.white), at: n)
+        let dx = cos(northAngle), dy = sin(northAngle)
+        let inset = 11.0
+        let tx = abs(dx) > 1e-4 ? ((dx > 0 ? Double(size.width) - inset : inset) - Double(origin.x)) / dx : .greatestFiniteMagnitude
+        let ty = abs(dy) > 1e-4 ? ((dy > 0 ? Double(size.height) - inset : inset) - Double(origin.y)) / dy : .greatestFiniteMagnitude
+        let t = min(tx, ty)
+        let n = CGPoint(x: Double(origin.x) + dx * t, y: Double(origin.y) + dy * t)
+        context.fill(Path(ellipseIn: CGRect(x: n.x - 7, y: n.y - 7, width: 14, height: 14)),
+                     with: .color(Color(white: 0.12).opacity(0.85)))
+        context.draw(Text("N").font(.system(size: 8.5, weight: .bold)).foregroundColor(.white), at: n)
 
-        // Player arrow: the (smoothed) direction of travel, relative to the camera.
+        // Player: a dark disc with a white arrow (the smoothed direction of travel).
         let heading = snapshot.heading
         let arrowAngle = Double(atan2(heading.y, heading.x)) + rotation
+        let disc = Path(ellipseIn: CGRect(x: origin.x - 8, y: origin.y - 8, width: 16, height: 16))
+        context.fill(disc, with: .color(Color(white: 0.14).opacity(0.92)))
+        context.stroke(disc, with: .color(.white.opacity(0.35)), lineWidth: 1)
         var arrow = Path()
-        arrow.move(to: CGPoint(x: 9, y: 0))
-        arrow.addLine(to: CGPoint(x: -6, y: -6))
-        arrow.addLine(to: CGPoint(x: -3, y: 0))
-        arrow.addLine(to: CGPoint(x: -6, y: 6))
+        arrow.move(to: CGPoint(x: 5.2, y: 0))
+        arrow.addLine(to: CGPoint(x: -3.6, y: -3.8))
+        arrow.addLine(to: CGPoint(x: -1.8, y: 0))
+        arrow.addLine(to: CGPoint(x: -3.6, y: 3.8))
         arrow.closeSubpath()
         var marker = context
-        marker.translateBy(x: size.width / 2, y: size.height / 2)
+        marker.translateBy(x: origin.x, y: origin.y)
         marker.rotate(by: .radians(arrowAngle))
         marker.fill(arrow, with: .color(.white))
-        marker.stroke(arrow, with: .color(.black.opacity(0.7)), lineWidth: 1.2)
+
+        // Speed, small, in the top-left corner (no pill).
+        let speed = Int(abs(snapshot.speedKmh).rounded())
+        var label = context
+        label.addFilter(.shadow(color: .black.opacity(0.7), radius: 1.5, x: 0, y: 0.5))
+        label.draw(Text("\(speed) km/h")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white),
+                     at: CGPoint(x: 9, y: 6), anchor: .topLeading)
     }
 }

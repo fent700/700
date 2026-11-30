@@ -64,7 +64,7 @@ struct HUDView: View {
                         .padding(.top, 2)
                         // Radar only while driving (on foot the screen stays clear).
                         if snapshot.mode == .driving {
-                            MinimapView(feed: minimap, size: 124)
+                            MinimapView(feed: minimap)
                                 .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing)))
                         }
                     }
@@ -108,15 +108,6 @@ struct HUDView: View {
             .padding(.horizontal, 12)
             .padding(.top, 62)
             .opacity(snapshot.hudHidden ? 0 : 1)
-
-            if snapshot.mode == .driving {
-                VStack {
-                    Speedometer(kmh: snapshot.speedKmh)
-                    Spacer()
-                }
-                .padding(.top, 12)
-                .allowsHitTesting(false)
-            }
 
             VStack {
                 Spacer()
@@ -314,23 +305,6 @@ private struct DebugReadout: View {
     }
 }
 
-private struct Speedometer: View {
-    let kmh: Int
-
-    var body: some View {
-        HStack(alignment: .lastTextBaseline, spacing: 4) {
-            Text("\(kmh)")
-                .font(.system(size: 34, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-            Text("km/h")
-                .font(.system(size: 13, weight: .semibold))
-        }
-        .foregroundStyle(Color.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(Color.black.opacity(0.45)))
-    }
-}
 
 /// Full-screen loading screen shown while `AssetLoader` runs. Blocks touches.
 private struct LoadingOverlay: View {
