@@ -64,6 +64,9 @@ final class CameraRig {
     private var turnRate: Float = 0
     private var motionBlur: Float = 0.1
     private var appliedMotionBlur: Float = -1
+    /// Frames to hold motion blur off after a cut (teleport, snap): the
+    /// velocity buffer would smear the whole screen across the jump.
+    private var blurHold = 0
     /// 0 … 1 speed fraction for motion blur (set by the player each frame).
     var motionSpeed: Float = 0
 
@@ -136,6 +139,7 @@ final class CameraRig {
     /// Points the camera (screenshot tour / debugging): orbit yaw and pitch, held
     /// as if the player had just looked there.
     func setOrbit(yaw newYaw: Float, pitch newPitch: Float) {
+        blurHold = 4
         yaw = shortestAngle(from: 0, to: newYaw)
         pitch = clamp(newPitch, pitchRange)
         timeSinceLook = 0
@@ -176,6 +180,7 @@ final class CameraRig {
             if simd_distance(focus, target) > 25 {
                 focus = target
                 focusVelocity = .zero
+                blurHold = 4
             }
         }
         offset = newOffset
@@ -241,6 +246,18 @@ final class CameraRig {
         }
         // Motion blur: a little always (vision softness), more with speed and
         // fast camera turns; smoothed, applied only on a real change.
+        if blurHold > 0 {
+            // A cut: no blur across it (kept just above zero so the pass stays built).
+            blurHold -= 1
+            lastYaw = yaw
+            turnRate = 0
+            motionBlur = 0.1
+            if appliedMotionBlur != 0.001, camera.motionBlurIntensity > 0 {
+                appliedMotionBlur = 0.001
+                camera.motionBlurIntensity = 0.001
+            }
+            return
+        }
         let turn = abs(shortestAngle(from: lastYaw, to: yaw)) / dt
         lastYaw = yaw
         turnRate += (min(turn, 6) - turnRate) * smoothingFactor(8, dt)

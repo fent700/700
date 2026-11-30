@@ -128,8 +128,11 @@ def report_stall(args):
         print("no app process found to sample")
         return
     report = os.path.join(args.out, "stall-sample.txt")
-    subprocess.run(["sample", pids[0], "3", "-file", report], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=60)
+    try:
+        subprocess.run(["sample", pids[0], "3", "-file", report], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60)
+    except Exception as error:  # noqa: BLE001
+        print(f"sample failed: {error}")
     try:
         with open(report, errors="replace") as f:
             lines = f.readlines()
