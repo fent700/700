@@ -142,14 +142,15 @@ struct WeaponWheelOverlay: View {
                 let isHighlighted = highlighted == index
                 let isHeld = slot.weapon == current
                 let available = slot.weapon != nil
-                let centre = Angle.degrees(Double(index) * span - 90)
-                WedgeShape(start: centre - .degrees(span / 2 - 1.6), end: centre + .degrees(span / 2 - 1.6),
-                           inner: inner, outer: outer)
+                let centreDegrees = Double(index) * span - 90
+                let centre = Angle.degrees(centreDegrees)
+                let start = Angle.degrees(centreDegrees - (span / 2 - 1.6))
+                let end = Angle.degrees(centreDegrees + (span / 2 - 1.6))
+                WedgeShape(start: start, end: end, inner: inner, outer: outer)
                     .fill(isHighlighted && available ? Color.white.opacity(0.9)
                           : Color.black.opacity(available ? 0.62 : 0.4))
                     .overlay(
-                        WedgeShape(start: centre - .degrees(span / 2 - 1.6), end: centre + .degrees(span / 2 - 1.6),
-                                   inner: inner, outer: outer)
+                        WedgeShape(start: start, end: end, inner: inner, outer: outer)
                             .stroke(isHeld ? HUDPalette.health : Color.white.opacity(available ? 0.35 : 0.12),
                                     lineWidth: isHeld ? 2.5 : 1)
                     )
@@ -175,15 +176,16 @@ struct WeaponWheelOverlay: View {
             // Centre: highlighted (or held) weapon and its ammo.
             VStack(spacing: 3) {
                 let shown = highlighted.map { slots[$0] } ?? slots.first { $0.weapon == current }
+                let shownWeapon: Int? = shown?.weapon ?? nil
                 Text(shown?.name.uppercased() ?? "")
                     .font(.system(size: 13, weight: .heavy, design: .rounded))
                     .tracking(1.2)
-                    .foregroundStyle(shown?.weapon == nil ? Color.white.opacity(0.4) : Color.white)
-                if shown?.weapon == 1 {
+                    .foregroundStyle(shownWeapon == nil ? Color.white.opacity(0.4) : Color.white)
+                if shownWeapon == 1 {
                     Text("\(magazine) / \(spare)")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.75))
-                } else if shown?.weapon == nil {
+                } else if shownWeapon == nil {
                     Text("EMPTY")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.white.opacity(0.35))
