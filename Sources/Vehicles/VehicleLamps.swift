@@ -96,7 +96,10 @@ final class NightLightRig {
     private var lampFade: [Float] = []
     private var choice: [Int] = []
     private var lastPick: TimeInterval = -1
-    static let lampLights = 4
+    /// One light stays on the lamp nearest the player; the rest go to the lamps
+    /// the camera is looking at, nearest first, so the street ahead is lit as
+    /// far as you can see down it rather than only around you.
+    static let lampLights = 5
     /// 0 … 1: street light falling on the player / her car right now
     /// (headlights and exposure tone down under bright lamps).
     private(set) var localLight: Float = 0
@@ -121,7 +124,7 @@ final class NightLightRig {
         for k in 0..<NightLightRig.lampLights {
             let light = SCNLight()
             light.type = .omni
-            light.color = UIColor(red: 1.0, green: 0.8, blue: 0.58, alpha: 1)
+            light.color = UIColor(red: 1.0, green: 0.82, blue: 0.62, alpha: 1)
             light.intensity = 0
             light.attenuationStartDistance = 0.5
             light.attenuationEndDistance = 17
@@ -140,8 +143,8 @@ final class NightLightRig {
     }
 
     /// After the camera moved. `car`: the car the player drives (headlights on).
-    func update(darkness: Float, focus: SIMD3<Float>, lampHeads: [SIMD3<Float>], car: (any Drivable)?,
-                time: TimeInterval, deltaTime: Float) {
+    func update(darkness: Float, focus: SIMD3<Float>, camera: SIMD3<Float>, frustum: ViewFrustum?,
+                lampHeads: [SIMD3<Float>], car: (any Drivable)?, time: TimeInterval, deltaTime: Float) {
         let night = min(max((darkness - 0.25) / 0.6, 0), 1)
 
         // How lit is it here? Lamp heads within ~16 m of the player / car, nearer counting more.
@@ -181,15 +184,15 @@ final class NightLightRig {
             }
             return
         }
-        if time - lastPick > 0.15 || lastPick < 0 {
+        if time - lastPick > 0.2 || lastPick < 0 {
             lastPick = time
-            choice = nearest(lampHeads, to: focus, count: lamps.count)
+            choice = pick(lampHeads, focus: focus, camera: camera, frustum: frustum)
         }
         for k in lamps.indices {
             let wanted = k < choice.count ? choice[k] : -1
             if wanted != lampTargets[k] {
-                // Fade out (quickly), then jump to the new lamp and fade in.
-                lampFade[k] = max(lampFade[k] - deltaTime * 9, 0)
+                // Fade out, then jump to the new lamp and fade in (soft, so swaps don't pop).
+                lampFade[k] = max(lampFade[k] - deltaTime * 5, 0)
                 if lampFade[k] == 0 {
                     lampTargets[k] = wanted
                     if wanted >= 0 {
@@ -200,30 +203,61 @@ final class NightLightRig {
                     }
                 }
             } else if wanted >= 0 {
-                lampFade[k] = min(lampFade[k] + deltaTime * 6, 1)
+                lampFade[k] = min(lampFade[k] + deltaTime * 3.5, 1)
             }
+            // Softer than before (street lamps light the road, they don't flood it).
             let mast = lampTargets[k] >= 0 && lampHeads[lampTargets[k]].y > 9
-            lamps[k].light?.intensity = CGFloat((mast ? 1000 : 620) * night * lampFade[k])
+            lamps[k].light?.intensity = CGFloat((mast ? 720 : 430) * night * lampFade[k])
         }
     }
 
-    private func nearest(_ heads: [SIMD3<Float>], to p: SIMD3<Float>, count: Int) -> [Int] {
+    /// The lamp nearest the player (within 25 m), then the lamps whose pool of
+    /// light is on screen, nearest the camera first, out to 110 m (150 m for
+    /// yard masts). Lamps already lit get a bonus so small camera turns don't
+    /// shuffle them; a lit lamp keeps its light slot.
+    private func pick(_ heads: [SIMD3<Float>], focus: SIMD3<Float>, camera: SIMD3<Float>,
+                      frustum: ViewFrustum?) -> [Int] {
+        var anchor = -1
+        var anchorDistance: Float = 25 * 25
         var best: [(Int, Float)] = []
+        let viewCount = lamps.count - 1
+        let current = Set(lampTargets.filter { $0 >= 0 })
         for (i, head) in heads.enumerated() {
-            let d = (head.x - p.x) * (head.x - p.x) + (head.z - p.z) * (head.z - p.z)
-            guard d < 3600 else { continue }                 // within 60 m
-            if best.count < count {
-                best.append((i, d))
+            let fx = head.x - focus.x, fz = head.z - focus.z
+            let toPlayer = fx * fx + fz * fz
+            if toPlayer < anchorDistance { anchorDistance = toPlayer; anchor = i }
+
+            let cx = head.x - camera.x, cz = head.z - camera.z
+            var score = cx * cx + cz * cz
+            let mast = head.y > 9
+            let range: Float = mast ? 150 : 110
+            guard score < range * range else { continue }
+            if let frustum {
+                let reach: Float = mast ? 20 : 9
+                guard frustum.intersects(min: SIMD3<Float>(head.x - reach, 0, head.z - reach),
+                                         max: SIMD3<Float>(head.x + reach, head.y + 0.5, head.z + reach)) else { continue }
+            }
+            if current.contains(i) { score *= 0.6 }
+            if best.count < viewCount + 1 {
+                best.append((i, score))
                 best.sort { $0.1 < $1.1 }
-            } else if d < best[count - 1].1 {
-                best[count - 1] = (i, d)
+            } else if score < best[best.count - 1].1 {
+                best[best.count - 1] = (i, score)
                 best.sort { $0.1 < $1.1 }
             }
         }
-        // Keep lights on the lamps they already serve (no needless swaps).
-        var result = best.map(\.0)
-        for (k, target) in lampTargets.enumerated() where k < result.count {
-            if let at = result.firstIndex(of: target), at != k { result.swapAt(at, k) }
+        var wanted: [Int] = []
+        if anchor >= 0 { wanted.append(anchor) }
+        for (i, _) in best where wanted.count < lamps.count && i != anchor { wanted.append(i) }
+        // Keep each light on the lamp it already serves; give free lights the new ones.
+        var result = [Int](repeating: -1, count: lamps.count)
+        var unplaced: [Int] = []
+        for lamp in wanted {
+            if let slot = lampTargets.firstIndex(of: lamp), result[slot] == -1 { result[slot] = lamp }
+            else { unplaced.append(lamp) }
+        }
+        for lamp in unplaced {
+            if let slot = result.firstIndex(of: -1) { result[slot] = lamp }
         }
         return result
     }
@@ -279,7 +313,7 @@ final class LampPools {
     /// `darkness` as `EnvironmentController.darkness`.
     func update(darkness: Float) {
         let night = min(max((darkness - 0.25) / 0.6, 0), 1)
-        let level = 0.42 * night
+        let level = 0.32 * night
         guard abs(level - applied) > 0.005 else { return }
         applied = level
         material.diffuse.intensity = CGFloat(level)
@@ -300,6 +334,115 @@ final class LampPools {
                           UIColor.black.cgColor] as CFArray
             guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
                                             locations: [0, 0.3, 0.7, 1]) else { return }
+            let center = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
+            context.cgContext.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center,
+                                                 endRadius: CGFloat(size) / 2, options: [])
+        }
+    }
+}
+
+/// The faint soft glow around a lit street lamp's bulb (the halo you see in
+/// slightly hazy night air). One mesh holds a small camera-facing quad per
+/// lamp (expanded in the vertex stage, one draw call per lamp size), additive,
+/// tested against depth so buildings hide it, nudged toward the camera so the
+/// lamp housing doesn't cut it. Very subtle: it fades in with the dark, keeps a
+/// readable size far down the street, and shrinks away right next to the camera.
+final class LampHalos {
+    let node = SCNNode()
+    private let materials: [SCNMaterial]
+    private var applied: Float = -1
+
+    private static let geometryModifier = """
+    #pragma arguments
+    float gdaHaloSize;
+    #pragma body
+    float4 gdaView = scn_node.modelViewTransform * _geometry.position;
+    float gdaDistance = length(gdaView.xyz);
+    float2 gdaCorner = _geometry.texcoords[0] * 2.0 - 1.0;
+    float gdaSize = gdaHaloSize * (1.0 + max(gdaDistance - 25.0, 0.0) * 0.012) * smoothstep(1.5, 5.0, gdaDistance);
+    gdaView.xy += gdaCorner * gdaSize;
+    gdaView.z += 0.45;
+    _geometry.position = scn_node.inverseModelViewTransform * gdaView;
+    """
+
+    init?(scene: SCNScene, lampHeads: [SIMD3<Float>]) {
+        guard !lampHeads.isEmpty else { return nil }
+        var positions: [SIMD3<Float>] = []
+        var uvs: [CGPoint] = []
+        var street: [UInt32] = []
+        var masts: [UInt32] = []
+        for head in lampHeads {
+            let mast = head.y > 9
+            let center = mast ? head : head - SIMD3<Float>(0, 0.1, 0)
+            let base = UInt32(positions.count)
+            for (u, v) in [(0, 0), (1, 0), (1, 1), (0, 1)] as [(CGFloat, CGFloat)] {
+                positions.append(center)
+                uvs.append(CGPoint(x: u, y: v))
+            }
+            let quad = [base, base + 1, base + 2, base, base + 2, base + 3]
+            if mast { masts += quad } else { street += quad }
+        }
+        let texture = LampHalos.glow()
+        func material(size: Float) -> SCNMaterial {
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = texture
+            material.blendMode = .add
+            material.writesToDepthBuffer = false
+            material.readsFromDepthBuffer = true
+            material.isDoubleSided = true
+            material.diffuse.intensity = 0
+            material.shaderModifiers = [.geometry: LampHalos.geometryModifier]
+            material.setValue(NSNumber(value: size), forKey: "gdaHaloSize")
+            return material
+        }
+        var elements: [SCNGeometryElement] = []
+        var list: [SCNMaterial] = []
+        if !street.isEmpty {
+            elements.append(SCNGeometryElement(indices: street, primitiveType: .triangles))
+            list.append(material(size: 0.85))
+        }
+        if !masts.isEmpty {
+            elements.append(SCNGeometryElement(indices: masts, primitiveType: .triangles))
+            list.append(material(size: 2.0))
+        }
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: positions.map { SCNVector3($0) }),
+                                             SCNGeometrySource(textureCoordinates: uvs)],
+                                   elements: elements)
+        geometry.materials = list
+        materials = list
+        node.geometry = geometry
+        node.name = "LampHalos"
+        node.castsShadow = false
+        node.renderingOrder = 6
+        // Never hidden: drawn at zero by day so its pipeline is built at load, not at dusk.
+        scene.rootNode.addChildNode(node)
+    }
+
+    /// `darkness` as `EnvironmentController.darkness`.
+    func update(darkness: Float) {
+        let night = min(max((darkness - 0.3) / 0.55, 0), 1)
+        let level = (0.3 * night * 50).rounded() / 50
+        guard abs(level - applied) > 0.001 else { return }
+        applied = level
+        for material in materials { material.diffuse.intensity = CGFloat(level) }
+    }
+
+    /// Soft warm glow: a small brighter core and a wide, gently falling skirt.
+    private static func glow() -> UIImage {
+        let size = 128
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            let colors = [UIColor(red: 1, green: 0.9, blue: 0.74, alpha: 1).cgColor,
+                          UIColor(red: 0.72, green: 0.56, blue: 0.38, alpha: 1).cgColor,
+                          UIColor(red: 0.26, green: 0.19, blue: 0.12, alpha: 1).cgColor,
+                          UIColor(red: 0.07, green: 0.05, blue: 0.03, alpha: 1).cgColor,
+                          UIColor.black.cgColor] as CFArray
+            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                            locations: [0, 0.1, 0.32, 0.65, 1]) else { return }
             let center = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
             context.cgContext.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center,
                                                  endRadius: CGFloat(size) / 2, options: [])

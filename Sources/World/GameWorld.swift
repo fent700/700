@@ -62,6 +62,7 @@ final class GameWorld {
     private var ambientParticles: AmbientParticles?
     /// Light pools under every street lamp at night (one draw call).
     private var lampPools: LampPools?
+    private var lampHalos: LampHalos?
 
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
@@ -126,6 +127,7 @@ final class GameWorld {
                 ambientParticles = AmbientParticles(scene: scene, vegetation: city.vegetationPoints)
             }
             lampPools = LampPools(scene: scene, lampHeads: city.lampHeads)
+            lampHalos = LampHalos(scene: scene, lampHeads: city.lampHeads)
             // The city brings its own paved ground, beach and ocean.
             for node in city.chunks + city.colliders + city.heroNodes {
                 scene.rootNode.addChildNode(node)
@@ -398,10 +400,12 @@ final class GameWorld {
         let focus = player?.focusPosition ?? cameraPosition
         lastFocus = focus
         if nightLights == nil { nightLights = NightLightRig(scene: scene) }
-        nightLights?.update(darkness: environment.darkness, focus: focus, lampHeads: lampHeads,
-                            car: player?.drivenVehicle, time: CACurrentMediaTime(), deltaTime: lastDeltaTime)
+        nightLights?.update(darkness: environment.darkness, focus: focus, camera: cameraPosition, frustum: frustum,
+                            lampHeads: lampHeads, car: player?.drivenVehicle, time: CACurrentMediaTime(),
+                            deltaTime: lastDeltaTime)
         environment.localLight = nightLights?.localLight ?? 0
         lampPools?.update(darkness: environment.darkness)
+        lampHalos?.update(darkness: environment.darkness)
         police?.cameraPosition = cameraPosition
         // Wind (trees, palms, shrubs and the falling leaves) follows the cloud cover.
         let wind = FoliageShader.strength(forCoverage: environment.cloudCoverage)

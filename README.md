@@ -412,3 +412,9 @@ A golden-hour Miami-style city: a low sun with strong shadows and light shafts t
 ## Wind in the trees
 
 Trees, palms, shrubs, ferns and the planter leaf cards all bend in the wind (`FoliageShader`, a vertex shader modifier installed at load). The wind blows the same way the clouds drift. Each plant bends from its base: the roots stay put and the crown moves most, so a tall palm sways about 20–35 cm and a shrub a few cm. Plants lean a little downwind and rock, and gusts roll across the city so neighbouring trees move in turn rather than in lockstep. The leaves also flutter slightly. Wind strength follows the cloud cover (calm under a clear sky, gusty when overcast). It's one uniform pushed to every foliage material, including the mid-distance LOD copies, so it never recompiles anything. The falling leaves drift downwind with it. Shadows move with the plants.
+
+## Street lights by view
+
+- **Lit where you look:** 5 real lights instead of 4. One stays on the lamp nearest the player (so she and her car are lit). The other four go to the lamps whose pool of light is on screen, nearest the camera first, out to 110 m (150 m for yard masts). The street ahead is lit as far as you can see down it, not just a circle around you. Lamps already lit get a bonus and swaps fade softly, so turning the camera doesn't make lights flicker between lamps.
+- **Softer:** street lamp lights 620 → 430, masts 1000 → 720, painted pools 0.42 → 0.32.
+- **Bulb glow:** a faint warm halo around every lit bulb, like lamps in slightly hazy night air. It's one mesh of camera-facing quads (one draw call per lamp size), additive, hidden behind buildings, keeping a readable size far down the street and shrinking away right next to the camera.
