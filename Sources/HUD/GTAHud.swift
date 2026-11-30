@@ -315,6 +315,47 @@ struct AimOverlay: View {
     }
 }
 
+/// Off-screen threats (GTA 6): a soft orange glow on the screen edge toward
+/// each armed cop out of view, pulsing while they shoot.
+struct ThreatOverlay: View {
+    let feed: OverlayFeed
+    let active: Bool
+    @State private var scratch = OverlayScratch()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !active)) { timeline in
+            let tick = timeline.date.timeIntervalSinceReferenceDate
+            Canvas { context, size in
+                feed.read(into: &scratch.snapshot)
+                let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+                for threat in scratch.snapshot.threats where threat.strength > 0.02 {
+                    let a = CGFloat(threat.angle)
+                    let dx = cos(a), dy = sin(a)
+                    let t = min(abs(dx) > 1e-3 ? size.width / 2 / abs(dx) : .greatestFiniteMagnitude,
+                                abs(dy) > 1e-3 ? size.height / 2 / abs(dy) : .greatestFiniteMagnitude)
+                    let edge = CGPoint(x: centre.x + dx * t, y: centre.y + dy * t)
+                    let pulse = threat.strength >= 0.99 ? 0.8 + 0.2 * sin(tick * 13) : 1
+                    let alpha = Double(threat.strength) * 0.6 * pulse
+                    // Long along the edge it sits on.
+                    let vertical = abs(edge.x - centre.x) >= size.width / 2 - 1
+                    let along: CGFloat = 300, across: CGFloat = 130
+                    let rect = vertical
+                        ? CGRect(x: edge.x - across / 2, y: edge.y - along / 2, width: across, height: along)
+                        : CGRect(x: edge.x - along / 2, y: edge.y - across / 2, width: along, height: across)
+                    let glow = Color(red: 1.0, green: 0.42, blue: 0.08)
+                    context.fill(Path(ellipseIn: rect),
+                                 with: .radialGradient(Gradient(colors: [glow.opacity(alpha), glow.opacity(alpha * 0.45),
+                                                                          glow.opacity(0)]),
+                                                       center: edge, startRadius: 0, endRadius: along / 2))
+                }
+            }
+            .id(Int(tick * 20))
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
 private final class OverlayScratch {
     var snapshot = OverlayFeed.Snapshot()
 }

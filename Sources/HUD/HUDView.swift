@@ -40,6 +40,7 @@ struct HUDView: View {
                           winded: snapshot.winded, wasted: snapshot.wasted)
 
             if model.loading == nil {
+                ThreatOverlay(feed: overlay, active: snapshot.wantedStars > 0)
                 AimOverlay(feed: overlay, aiming: snapshot.aiming, focusing: snapshot.focusing)
 
                 VStack {

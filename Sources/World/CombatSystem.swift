@@ -23,6 +23,8 @@ final class CombatSystem {
     /// and whether a physics node belongs to a police car.
     weak var police: PoliceDispatch?
     var isPoliceNode: ((SCNNode) -> Bool)?
+    /// The drivable car (cruisers included) a node belongs to.
+    var vehicleForNode: ((SCNNode) -> VehicleController?)?
     /// Last hit by the player, for the HUD's hit marker (red X lethal, yellow non-lethal).
     private(set) var hitMarkerTime: Float = 9
     private(set) var hitMarkerLethal = true
@@ -122,8 +124,8 @@ final class CombatSystem {
 
     /// One shot from `muzzle` toward `aimPoint` (already auto-aimed). Returns where it landed.
     @discardableResult
-    func fire(from muzzle: SIMD3<Float>, toward aimPoint: SIMD3<Float>, target: Int?, shooter: SIMD3<Float>,
-              lethal: Bool = true, physicsWorld: SCNPhysicsWorld) -> SIMD3<Float> {
+    func fire(from muzzle: SIMD3<Float>, toward aimPoint: SIMD3<Float>, target: Int?, officer: Int? = nil,
+              shooter: SIMD3<Float>, lethal: Bool = true, physicsWorld: SCNPhysicsWorld) -> SIMD3<Float> {
         var direction = aimPoint - muzzle
         let aimDistance = simd_length(direction)
         direction = aimDistance > 0.01 ? direction / aimDistance : SIMD3<Float>(0, 0, 1)
@@ -136,14 +138,37 @@ final class CombatSystem {
             options: [.collisionBitMask: PhysicsCategory.world | PhysicsCategory.vehicle,
                       .searchMode: SCNPhysicsWorld.TestSearchMode.closest.rawValue])
         var hitPolice = false
+        var hitNode: SCNNode?
         if let hit = hits.first {
             impact = SIMD3<Float>(hit.worldCoordinates)
             blockedAt = simd_distance(impact, muzzle)
             hitPolice = isPoliceNode?(hit.node) ?? false
+            hitNode = hit.node
         }
 
         var struck = false
-        if let target, aimDistance < blockedAt + 0.3 {
+        var killedDriver = false
+        if let officer, aimDistance < blockedAt + 0.3 {
+            impact = aimPoint
+            police?.hitOfficer(officer, lethal: lethal, direction: direction)
+            struck = true
+            hitPolice = true
+            hitMarkerTime = 0
+            hitMarkerLethal = lethal
+        } else if target == nil, let node = hitNode {
+            // Into a car: through the glass it can hit whoever's inside.
+            if let car = vehicleForNode?(node), car.isPolice {
+                if police?.shootCruiser(car, at: impact, direction: direction) == true {
+                    hitMarkerTime = 0
+                    hitMarkerLethal = true
+                }
+            } else if cityLife?.shootTraffic(node: node, at: impact) == true {
+                killedDriver = true
+                hitMarkerTime = 0
+                hitMarkerLethal = true
+            }
+        }
+        if !struck, let target, aimDistance < blockedAt + 0.3 {
             impact = aimPoint
             // Non-lethal (Focus, a leg): down for a long while, then up and running.
             cityLife?.hitPedestrian(target, direction: direction, force: lethal ? 2.2 : 1.2, lethal: lethal,
@@ -162,8 +187,8 @@ final class CombatSystem {
         cityLife?.panic(around: shooter, radius: 28)
         if hitPolice {
             report(.copAttacked, at: shooter, heat: [.face, .weapon], forcePolice: true)
-        } else if struck {
-            report(lethal ? .murder : .nonLethal, at: shooter, heat: [.face, .weapon])
+        } else if struck || killedDriver {
+            report(lethal || killedDriver ? .murder : .nonLethal, at: shooter, heat: [.face, .weapon])
         } else {
             report(.gunfire, at: shooter, heat: [.face, .weapon])
         }
@@ -180,6 +205,17 @@ final class CombatSystem {
     func melee(_ kind: Melee, from origin: SIMD3<Float>, forward: SIMD3<Float>) -> Bool {
         let range: Float = kind == .knife ? 1.75 : 1.45
         let chest = origin + SIMD3<Float>(0, 1.2, 0)
+        let cone = cos(Float.pi * (kind == .knife ? 70 : 55) / 180)
+        // Officers first (a cop within reach is the one you meant).
+        if let police, let cop = police.officerTarget(from: chest, direction: simd_normalize(forward),
+                                                      maxDistance: range + 0.4, coneCos: cone) {
+            police.hitOfficer(cop.index, lethal: kind == .knife, direction: forward, damage: 60)
+            hitMarkerTime = 0
+            hitMarkerLethal = kind == .knife
+            lastMeleeOutcome = kind == .knife ? .wounded : .downed
+            report(.copAttacked, at: origin, heat: [.face], forcePolice: true)
+            return true
+        }
         guard let life = cityLife,
               let target = life.aimTarget(from: chest, direction: simd_normalize(forward), maxDistance: range + 0.4,
                                           coneCos: cos(Float.pi * (kind == .knife ? 70 : 55) / 180)) else { return false }

@@ -41,6 +41,8 @@ final class GameWorld {
         /// 0 … 1, y down.
         var screen: SIMD2<Float>
         var distance: Float
+        /// Index into `PoliceDispatch.officers`.
+        var officer: Int? = nil
     }
     var focusMarkers: [FocusMarker] = []
     var focusAspect: Float = 2
@@ -69,6 +71,8 @@ final class GameWorld {
     private var lastFocus = SIMD3<Float>(0, 0, 9)
     /// Street-lamp heads and the reusable buffers that pick the nearest few for road reflections.
     private var lampHeads: [SIMD3<Float>] = []
+    /// Static cover (crates, barriers, dumpsters, containers) for police on foot.
+    private(set) var coverPoints: [CoverPoint] = []
     /// Headlights and the street lamps nearest the player, after dark.
     private var nightLights: NightLightRig?
     private var lampBest: [SIMD4<Float>] = []
@@ -112,6 +116,7 @@ final class GameWorld {
 
         if let city = assets.city {
             lampHeads = city.lampHeads
+            coverPoints = city.coverPoints
             // The city brings its own paved ground, beach and ocean.
             for node in city.chunks + city.colliders + city.heroNodes {
                 scene.rootNode.addChildNode(node)
@@ -165,14 +170,25 @@ final class GameWorld {
         if roads != nil, let cop = assets.vehicles.first(where: GameWorld.isPoliceCar) {
             let dispatch = PoliceDispatch(world: self, spec: cop.spec, model: cop.model)
             police = dispatch
+            dispatch.configureOfficers(models: assets.peds, covers: coverPoints)
             dispatch.prewarm()
             let model = cop.model
             focusGlowPolice = FocusHighlight.materials(under: [model.body] + model.wheels.map(\.mesh), library: assets.lod)
                 .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.police) }
+                + dispatch.officerMaterials
         }
         focusGlowPeople = assets.peds.flatMap { $0.geometry.materials }
             .filter { FocusHighlight.install(on: $0, tint: FocusHighlight.people) }
         combat.police = police
+        combat.vehicleForNode = { [weak self] node in
+            guard let self else { return nil }
+            var current: SCNNode? = node
+            while let n = current {
+                for case let car as VehicleController in self.vehicles.vehicles where car.node === n { return car }
+                current = n.parent
+            }
+            return nil
+        }
         combat.isPoliceNode = { [weak self] node in
             guard let self else { return false }
             var current: SCNNode? = node
@@ -377,6 +393,7 @@ final class GameWorld {
 
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
                                     vehicles: vehicles, frustum: frustum)
+        updateThreatIndicators(camera: camera, viewport: viewport)
         updateFocusMarkers(camera: camera, viewport: viewport, player: player)
         // Focus rim glow on people and cruisers: fades in / out over ~0.25 s
         // (a step per frame, so the slowed-down clock doesn't drag it out).

@@ -845,11 +845,23 @@ final class PlayerController {
             var aimPoint = assisted?.point ?? world.aimRayEnd(from: rayStart, direction: aimDirection, reach: 45)
             var lethal = true
             var weakPoint: VehicleController?
+            // Officers on foot, by the same aim assist (whichever is nearer the reticle).
+            var officerIndex: Int?
+            if let cop = world.police?.officerTarget(from: rayStart, direction: aimDirection, maxDistance: 45,
+                                                    coneCos: cos(Float.pi * 7 / 180)) {
+                let pedAlignment = assisted.map { simd_dot(simd_normalize($0.point - rayStart), aimDirection) } ?? -1
+                if cop.alignment >= pedAlignment {
+                    officerIndex = cop.index
+                    targetIndex = nil
+                    aimPoint = cop.point
+                }
+            }
             // Focus: the marker nearest the reticle — red (chest) kills, yellow
             // (legs) drops them, a yellow tyre on a cruiser blows it.
             if vitals.isFocusing, let marker = world.focusMarkerNearestReticle() {
                 aimPoint = marker.point
                 targetIndex = marker.pedestrian
+                officerIndex = marker.officer
                 lethal = marker.kind == .lethal
                 weakPoint = marker.vehicle
             }
@@ -885,7 +897,8 @@ final class PlayerController {
                 }
                 magazine -= 1
                 let muzzle = avatar.rightHandWorldPosition.map { $0 + simd_normalize(toAim) * 0.18 } ?? chest
-                world.combat.fire(from: muzzle, toward: aimPoint, target: targetIndex, shooter: position,
+                world.combat.fire(from: muzzle, toward: aimPoint, target: targetIndex, officer: officerIndex,
+                                  shooter: position,
                                   lethal: lethal, physicsWorld: world.scene.physicsWorld)
                 if world.combat.hitMarkerTime == 0 { vitals.rewardFocus(lethal ? 5 : 8) }
                 if let weakPoint, !weakPoint.isPunctured {

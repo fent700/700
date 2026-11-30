@@ -117,6 +117,9 @@ final class CityLifeSystem {
         var halfWidth: Float = 0.95
         var knockedTime: Float = 0
         var settledTime: Float = 0
+        /// Shot through the glass: the car rolls to a stop and stays there.
+        var driverDead = false
+        var normalCruise: Float = 11
 
         var movement: Int { inDirection * 4 + outDirection }
     }
@@ -811,6 +814,10 @@ final class CityLifeSystem {
 
             cars[i].active = true
             cars[i].mode = .driving
+            if cars[i].driverDead {
+                cars[i].driverDead = false
+                cars[i].cruise = cars[i].normalCruise
+            }
             cars[i].speed = cars[i].cruise * 0.6
             cars[i].velocity = cars[i].forward * cars[i].speed
             cars[i].blockedTime = 0
@@ -2231,8 +2238,33 @@ extension CityLifeSystem {
         pedestrians[slot].block = roads.nearestBlock(to: SIMD2<Float>(door.x, door.z))
         pedestrianRoots[slot].isHidden = false
         setPedestrianSolid(slot, true)
-        hitPedestrian(slot, direction: left - forward * 0.4, force: 3.4, lethal: false, from: puller)
-        pedestrians[slot].velocity.y = 1.6
+        // A driver who was shot just slumps out.
+        let dead = cars[i].driverDead
+        hitPedestrian(slot, direction: left - forward * 0.4, force: dead ? 1.2 : 3.4, lethal: dead, from: puller)
+        pedestrians[slot].velocity.y = dead ? 0.6 : 1.6
+    }
+
+    /// A bullet hit something at `point` under `node`: if that's an AI car and
+    /// the round came through the cabin (above the doors, between the
+    /// pillars), it can hit the driver, who slumps; the car rolls to a stop
+    /// and stays there. Returns true if the driver was killed.
+    func shootTraffic(node: SCNNode, at point: SIMD3<Float>) -> Bool {
+        var current: SCNNode? = node
+        var index = -1
+        while let n = current, index < 0 {
+            if let k = carNodes.firstIndex(where: { $0 === n }) { index = k }
+            current = n.parent
+        }
+        guard index >= 0, cars[index].active, !cars[index].driverDead else { return false }
+        let relative = point - cars[index].position
+        let along = simd_dot(relative, cars[index].forward)
+        let height = relative.y
+        guard height > 0.8, abs(along) < cars[index].halfLength * 0.55,
+              Float.random(in: 0 ... 1) < 0.7 else { return false }
+        cars[index].driverDead = true
+        cars[index].normalCruise = max(cars[index].cruise, 1)
+        cars[index].cruise = 0
+        return true
     }
 
     /// The nearest driving AI car to `point` (screenshot tour).

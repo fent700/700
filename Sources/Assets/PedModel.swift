@@ -177,6 +177,10 @@ final class PedInstance {
         case holdSide
         /// Fists up (fighting back); `punch` extends the right arm.
         case guardUp
+        /// Pistol in both hands at eye level (officers).
+        case aimGun
+        /// Crouched behind cover, pistol held at the chest.
+        case crouchAim
     }
     var gesture = Gesture.none
     /// 0 … 1: right jab extension (guard only).
@@ -322,6 +326,29 @@ final class PedInstance {
             set(.spine, q(0.12, x))
             set(.chest, q(0.06, x) * q(-0.38 * p, y))
             set(.neck, q(-0.05, x) * q(0.3 * p, y))
+        case .aimGun:
+            // Weaver-ish stance: right arm straight out, left hand cupping it.
+            set(.shoulderR, q(-1.5, x) * q(0.12, z) * model.armDown[1])
+            set(.elbowR, q(-0.12, model.elbowAxis[1]))
+            set(.shoulderL, q(-1.4, x) * q(-0.45, z) * model.armDown[0])
+            set(.elbowL, q(-0.65, model.elbowAxis[0]))
+            set(.chest, q(0.03, x) * q(0.12, y))
+            set(.neck, q(-0.04, x) * q(-0.1, y))
+        case .crouchAim:
+            drop = 0.3
+            set(.hipL, q(-1.0, x) * q(0.1, z))
+            set(.hipR, q(-0.55, x) * q(-0.1, z))
+            set(.kneeL, q(1.7, x))
+            set(.kneeR, q(1.35, x))
+            set(.ankleL, q(-0.7, x))
+            set(.ankleR, q(-0.8, x))
+            set(.spine, q(0.3, x))
+            set(.chest, q(0.1, x))
+            set(.neck, q(-0.25, x))
+            set(.shoulderR, q(-0.95, x) * q(0.3, z) * model.armDown[1])
+            set(.elbowR, q(-1.3, model.elbowAxis[1]))
+            set(.shoulderL, q(-0.9, x) * q(-0.35, z) * model.armDown[0])
+            set(.elbowL, q(-1.45, model.elbowAxis[0]))
         }
         if stagger > 0.001 {
             let s = min(stagger, 1)

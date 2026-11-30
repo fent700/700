@@ -120,6 +120,12 @@ final class CityGridBuilder {
     private var lampHeads: [SIMD3<Float>] = []
     private var landmarkCursor = 0
     private var zones = VegetationZones()
+    /// Crates, barriers, dumpsters… (police take cover behind them).
+    private var covers: [CoverPoint] = []
+    private var coverMaterials: CoverProps.Materials {
+        CoverProps.Materials(wood: palette.wood, concrete: palette.roof, steel: palette.metalPlate,
+                             paint: palette.rustyMetal)
+    }
 
     private let half = GameConfig.worldSize / 2
     private var pitch: Float { spec.blockSize + spec.roadWidth }
@@ -274,7 +280,8 @@ final class CityGridBuilder {
         }
         return CityAsset(chunks: nodes, colliders: colliders, heroNodes: heroNodes, ocean: makeOcean(),
                          water: palette.water, drawCallEstimate: drawCalls + heroNodes.count * 3,
-                         triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork(), lampHeads: lampHeads)
+                         triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork(), lampHeads: lampHeads,
+                         coverPoints: covers)
     }
 
     /// Mid: ~35 cm clusters with lighter materials. Far: ~1.6 m clusters,
@@ -440,6 +447,12 @@ final class CityGridBuilder {
                 }
 
                 let roll = Float.random(in: 0...1, using: &rng)
+                // Now and then a service / construction lot instead of a building:
+                // barriers, crates, pallets, a dumpster (cover for gunfights).
+                if roll > (downtown ? 0.93 : 0.86) {
+                    addCoverLot(at: position, size: lot, yaw: yaw)
+                    continue
+                }
                 if downtown {
                     if roll < 0.45, !tallBuildings.isEmpty {
                         placeKitBuilding(pick(tallBuildings), at: position, yaw: yaw, footprint: footprint, maxHeight: 80)
@@ -459,6 +472,17 @@ final class CityGridBuilder {
                 }
             }
         }
+    }
+
+    private func addCoverLot(at position: SIMD3<Float>, size: Float, yaw: Float) {
+        let chunk = self.chunk(at: position)
+        chunk.ground.addFlatRect(center: position + SIMD3<Float>(0, 0.012, 0), width: size * 0.96, length: size * 0.96,
+                                 yaw: yaw, material: palette.roadDamaged)
+        let result = CoverProps.lot(chunk.builder, coverMaterials, center: position, size: size, yaw: yaw, rng: &rng)
+        for (center, boxSize, boxYaw) in result.boxes {
+            chunk.addCollider(size: boxSize, center: center, yaw: boxYaw)
+        }
+        covers.append(contentsOf: result.covers)
     }
 
     private func pick(_ list: [KitPrototype]) -> KitPrototype {
@@ -1158,6 +1182,8 @@ final class CityGridBuilder {
                                      doorsNorth: Float.random(in: 0...1, using: &rng) < 0.5)
                     }
                     let height = Float(stack) * containerSize.y
+                    covers.append(CoverPoint(center: base, radius: min(containerSize.x, containerSize.z) / 2 + 0.2,
+                                             height: height))
                     yard.addCollider(size: SIMD3<Float>(containerSize.x, height, containerSize.z),
                                      center: base + SIMD3<Float>(0, height / 2, 0))
                 }

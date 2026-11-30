@@ -92,11 +92,14 @@ final class CityAsset {
     let roads: RoadNetwork?
     /// Street-lamp heads (world space), for the wet-road reflection streaks.
     let lampHeads: [SIMD3<Float>]
+    /// Crates, barriers, dumpsters and container stacks (police cover).
+    let coverPoints: [CoverPoint]
 
     init(chunks: [SCNNode], colliders: [SCNNode], heroNodes: [SCNNode], ocean: SCNNode?, water: SCNMaterial?,
          drawCallEstimate: Int, triangleCount: Int, chunkLODs: [ChunkLOD] = [], roads: RoadNetwork? = nil,
-         lampHeads: [SIMD3<Float>] = []) {
+         lampHeads: [SIMD3<Float>] = [], coverPoints: [CoverPoint] = []) {
         self.lampHeads = lampHeads
+        self.coverPoints = coverPoints
         self.chunkLODs = chunkLODs
         self.roads = roads
         self.chunks = chunks

@@ -26,8 +26,16 @@ final class OverlayFeed: @unchecked Sendable {
         var selected = false
     }
 
+    /// An armed threat off screen: which way (screen angle, 0 = right, y down)
+    /// and how urgent (0 … 1, 1 = shooting now).
+    struct Threat {
+        var angle: Float = 0
+        var strength: Float = 0
+    }
+
     struct Snapshot {
         var markers: [Marker] = []
+        var threats: [Threat] = []
         /// Seconds since the player's last hit, and whether it was lethal.
         var sinceHit: Float = 9
         var hitLethal = true
@@ -40,8 +48,17 @@ final class OverlayFeed: @unchecked Sendable {
     private var count = 0
     private var sinceHit: Float = 9
     private var hitLethal = true
+    private var threats = ContiguousArray<Threat>(repeating: Threat(), count: 8)
+    private var threatCount = 0
 
     // MARK: Writer (game loop)
+
+    func writeThreats(_ newThreats: [Threat]) {
+        lock.lock()
+        threatCount = min(newThreats.count, threats.count)
+        for i in 0..<threatCount { threats[i] = newThreats[i] }
+        lock.unlock()
+    }
 
     func write(_ newMarkers: [Marker], sinceHit: Float, hitLethal: Bool) {
         lock.lock()
@@ -60,6 +77,8 @@ final class OverlayFeed: @unchecked Sendable {
         for i in 0..<count { snapshot.markers.append(markers[i]) }
         snapshot.sinceHit = sinceHit
         snapshot.hitLethal = hitLethal
+        snapshot.threats.removeAll(keepingCapacity: true)
+        for i in 0..<threatCount { snapshot.threats.append(threats[i]) }
         lock.unlock()
     }
 }

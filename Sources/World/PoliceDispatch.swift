@@ -37,7 +37,15 @@ final class PoliceDispatch {
         var sees = false
         var losAge: Float = 0
         var redeployCooldown: Float = 0
+        /// Driver and passenger (empty without pedestrian models).
+        var crew: [PoliceOfficer] = []
+        /// The crew is out of the car.
+        var onFoot = false
+        /// Both officers dead: the cruiser sits where it stopped until it's
+        /// out of sight, then it's recycled.
+        var disabled = false
         init(car: VehicleController) { self.car = car }
+        var crewAlive: Bool { crew.isEmpty || crew.contains(where: \.isAlive) }
     }
 
     private struct Roadblock {
@@ -57,6 +65,15 @@ final class PoliceDispatch {
     private var spikeStrip: SCNNode?
     private(set) var helicopter: PoliceHelicopter?
     private var heliFireCooldown: Float = 2
+    // Officers on foot.
+    private var officerModels: [PedModel] = []
+    /// Uniform materials (one per model), for the Focus highlight.
+    private(set) var officerMaterials: [SCNMaterial] = []
+    private var covers: [CoverPoint] = []
+    private var pendingShots: [(muzzle: SIMD3<Float>, chance: Float)] = []
+    private var clock: Float = 0
+    /// Every officer, unit by unit (indices for targeting).
+    private(set) var officers: [PoliceOfficer] = []
     private var arrestTime: Float = 0
     private var lastStatus = WantedSystem.Status.clear
     /// New cruisers are built at most one per 0.75 s (building one, its first
@@ -70,7 +87,7 @@ final class PoliceDispatch {
 
     /// Outputs for the HUD, the wanted state and the minimap.
     private(set) var seesPlayer = false
-    var activeCruisers: Int { units.filter(\.deployed).count + (roadblock == nil ? 0 : 2) }
+    var activeCruisers: Int { units.filter { $0.deployed && !$0.disabled }.count + (roadblock == nil ? 0 : 2) }
     var helicopterActive: Bool { helicopter?.isActive ?? false }
     /// 0 … 1 while a cruiser is making an arrest (hands up).
     private(set) var arrestProgress: Float = 0
@@ -84,6 +101,18 @@ final class PoliceDispatch {
         pursuit.topSpeedKmh = max(spec.topSpeedKmh * 1.3, 185)
         self.spec = pursuit
         self.model = model
+    }
+
+    /// Officers are built from these pedestrian models (uniformed); `covers`
+    /// are the city's crates, barriers, dumpsters and container stacks.
+    func configureOfficers(models: [PedModel], covers: [CoverPoint]) {
+        let preferred = models.filter { $0.name.contains("jason") || $0.name.contains("lucia_caminos") }
+        officerModels = preferred.isEmpty ? Array(models.prefix(2)) : preferred
+        officerMaterials = officerModels.compactMap { model in
+            guard let base = model.geometry.materials.first else { return nil }
+            return PoliceOfficer.uniform(from: base)
+        }
+        self.covers = covers
     }
 
     /// Builds the whole pool at load: four cruisers, the two roadblock cars, the
@@ -108,6 +137,19 @@ final class PoliceDispatch {
         }
         if spikeStrip == nil { spikeStrip = makeSpikeStrip() }
         if helicopter == nil { helicopter = PoliceHelicopter(scene: world.scene) }
+        // Two officers per cruiser.
+        if !officerModels.isEmpty, officerMaterials.count == officerModels.count {
+            for (u, unit) in units.enumerated() where unit.crew.isEmpty {
+                for seat in 0..<2 {
+                    let k = (u * 2 + seat) % officerModels.count
+                    let officer = PoliceOfficer(model: officerModels[k], material: officerMaterials[k], seat: seat)
+                    world.scene.rootNode.addChildNode(officer.root)
+                    officer.root.isHidden = false          // drawn (under the map) for the warm-up
+                    unit.crew.append(officer)
+                    officers.append(officer)
+                }
+            }
+        }
         // Light bars are built on first use: build them now, lit, for the warm-up.
         for car in units.map(\.car) + blockCars { car.setSiren(true) }
         helicopter?.setWarmup(true)
@@ -117,11 +159,13 @@ final class PoliceDispatch {
     func finishWarmup() {
         for car in units.map(\.car) + blockCars { car.setSiren(false) }
         helicopter?.setWarmup(false)
+        for officer in officers { officer.stowInCar() }
     }
 
     /// Pooled nodes not in the scene (or hidden), for `SCNSceneRenderer.prepare` at load.
     var warmupNodes: [SCNNode] {
         units.map(\.car.node) + blockCars.map(\.node) + [spikeStrip].compactMap { $0 } + (helicopter?.warmupNodes ?? [])
+            + officers.map(\.root)
     }
 
     /// Police positions (cruisers and the helicopter) for the minimap during Focus.
@@ -178,9 +222,35 @@ final class PoliceDispatch {
         }
         seesPlayer = false
         var arresting = false
+        clock += dt
         for unit in units where unit.deployed {
             let position = unit.car.worldPosition
             let distance = simd_distance(SIMD2<Float>(position.x, position.z), SIMD2<Float>(player.position.x, player.position.z))
+            // Crew dead: the cruiser stays put (lights still going) until it's out of sight.
+            if unit.disabled {
+                unit.car.input = VehicleInput(throttle: 0, brake: 1, steering: 0, handbrake: true)
+                for officer in unit.crew where officer.isOnFoot {
+                    officer.update(crewContext(unit, player: player, chest: chest, stars: stars, dt: dt, recall: false))
+                }
+                let behind = simd_dot(simd_normalize(position - player.position + SIMD3<Float>(0, 0.001, 0)), cameraForward) < 0.2
+                if distance > 90 || (distance > 40 && behind) { stand(unit) }
+                continue
+            }
+            if unit.onFoot {
+                // Standing down (or the stars dropped): everyone back in the car first.
+                let recall = !active || deployedCount > wantedUnits
+                if updateCrew(unit, player: player, chest: chest, distance: distance, stars: stars, dt: dt,
+                              recall: recall, onShot: onShot) && !recall {
+                    arresting = true
+                }
+                unit.losAge += dt
+                if unit.losAge > 0.25 {
+                    unit.losAge = 0
+                    unit.sees = distance < 55 && clearLine(from: position + SIMD3<Float>(0, 1.6, 0), to: chest)
+                }
+                if unit.sees && !recall { seesPlayer = true }
+                continue
+            }
             if !active || deployedCount > wantedUnits {
                 unit.car.setSiren(false)
                 unit.car.input = VehicleInput(throttle: 0.4, brake: 0, steering: 0.15, handbrake: false)
@@ -206,15 +276,24 @@ final class PoliceDispatch {
                 chase(unit, player: player, distance: distance, stars: stars, dt: dt)
             }
 
-            // Arrest (one or two stars): pulled up beside you on foot, you're not running.
-            if stars <= 2, wanted.status == .seen, player.onFoot, player.standingStill, distance < 8,
+            // Pulled up near you (you on foot, or stopped in a car): the crew gets out.
+            let playerSlow = player.onFoot || abs(player.vehicle?.speedKmh ?? 0) < 12
+            if !unit.crew.isEmpty, wanted.status == .seen, unit.sees, playerSlow, abs(unit.car.speedKmh) < 9,
+               distance < (stars >= 3 ? 32 : 20) {
+                disembark(unit)
+                continue
+            }
+            // Arrest without a crew (no officer models): pulled up beside you, you're not running.
+            if unit.crew.isEmpty, stars <= 2, wanted.status == .seen, player.onFoot, player.standingStill, distance < 8,
                abs(unit.car.speedKmh) < 6 {
                 arresting = true
             }
-            // Officers fire from three stars (from the car, when stopped or slow).
+            // In a chase the passenger fires out of the window (from three stars);
+            // with you on foot they get out instead.
             unit.fireCooldown -= dt
-            if stars >= 3, unit.sees, distance < 32, abs(unit.car.speedKmh) < 18, unit.fireCooldown <= 0 {
-                unit.fireCooldown = Float.random(in: 0.6 ... 1.1)
+            let chasing = player.vehicle != nil || unit.crew.isEmpty
+            if stars >= 3, chasing, unit.sees, distance < 30, unit.fireCooldown <= 0 {
+                unit.fireCooldown = Float.random(in: 1.1 ... 1.9)
                 let toPlayer = simd_normalize(chest - position)
                 let muzzle = position + SIMD3<Float>(0, 1.25, 0) + toPlayer * 1.2
                 var hitChance = max(0.2, 0.72 - distance * 0.016)
@@ -257,12 +336,12 @@ final class PoliceDispatch {
 
     // MARK: - Driving
 
-    private var deployedCount: Int { units.filter(\.deployed).count }
+    private var deployedCount: Int { units.filter { $0.deployed && !$0.disabled }.count }
 
     private func chase(_ unit: Unit, player: PlayerState, distance: Float, stars: Int, dt: Float) {
         var target = player.position
         var ram = false
-        if let vehicle = player.vehicle, stars >= 2, distance < 25 {
+        if let vehicle = player.vehicle, stars >= 2, distance < 25, abs(vehicle.speedKmh) > 15 {
             // PIT: aim for the rear quarter of the fleeing car and hit it.
             let forward = vehicle.forwardDirection
             let right = SIMD3<Float>(forward.z, 0, -forward.x)
@@ -270,7 +349,9 @@ final class PoliceDispatch {
             target = player.position - forward * 1.8 + right * side * 0.9 + player.velocity * 0.35
             ram = true
         }
-        let stopDistance: Float = player.onFoot ? (stars >= 3 ? 15 : 8) : 0
+        // Pull up short (further at three stars: they get out behind the car).
+        let stopped = player.vehicle.map { abs($0.speedKmh) < 15 } ?? true
+        let stopDistance: Float = player.onFoot || stopped ? (stars >= 3 ? 17 : 9) : 0
         drive(unit, toward: target, distance: distance, stopAt: stopDistance, ram: ram, throttleScale: 1, dt: dt)
     }
 
@@ -544,6 +625,161 @@ final class PoliceDispatch {
         unit.car.input = .neutral
         world.stash(unit.car)
         unit.deployed = false
+        unit.onFoot = false
+        unit.disabled = false
+        for officer in unit.crew { officer.reset() }
+    }
+
+    // MARK: - Officers on foot
+
+    private func disembark(_ unit: Unit) {
+        unit.onFoot = true
+        let car = unit.car
+        car.input = VehicleInput(throttle: 0, brake: 1, steering: 0, handbrake: true)
+        let p = car.worldPosition
+        let ground = world.roads?.groundHeight(at: SIMD2<Float>(p.x, p.z)) ?? 0
+        for officer in unit.crew where officer.isAlive {
+            officer.exit(car: p, forward: car.forwardDirection, halfWidth: car.spec.bodySize.x / 2, ground: ground)
+        }
+        print("[Police] officers out of the cruiser")
+    }
+
+    private func crewContext(_ unit: Unit, player: PlayerState, chest: SIMD3<Float>, stars: Int, dt: Float,
+                             recall: Bool) -> PoliceOfficer.Context {
+        let car = unit.car
+        let carPosition = car.worldPosition
+        var nearby = covers.filter { simd_distance_squared($0.center, carPosition) < 40 * 40 }
+        // Parked cars are cover too (not the player's, not this cruiser).
+        for vehicle in world.vehicles.vehicles where vehicle.node.parent != nil && vehicle !== car
+            && vehicle !== player.vehicle {
+            let p = vehicle.worldPosition
+            if simd_distance_squared(p, carPosition) < 40 * 40 {
+                nearby.append(CoverPoint(center: SIMD3<Float>(p.x, 0, p.z), radius: 1.1, height: 1.35))
+            }
+        }
+        let roads = world.roads
+        return PoliceOfficer.Context(
+            dt: dt, time: clock, player: player.position, playerChest: chest, playerOnFoot: player.onFoot, stars: stars,
+            carPosition: carPosition, carForward: car.forwardDirection, carHalfWidth: car.spec.bodySize.x / 2,
+            carHalfLength: car.spec.bodySize.z / 2, recall: recall, covers: nearby,
+            clearLine: { [unowned self] a, b in self.clearLine(from: a, to: b) },
+            ground: { p in roads?.groundHeight(at: SIMD2<Float>(p.x, p.z)) ?? 0 },
+            shoot: { [unowned self] muzzle, chance in self.pendingShots.append((muzzle, chance)) })
+    }
+
+    /// Runs the crew on foot; returns true if one of them is close enough to
+    /// cuff you (one or two stars, you standing still).
+    private func updateCrew(_ unit: Unit, player: PlayerState, chest: SIMD3<Float>, distance: Float, stars: Int,
+                            dt: Float, recall: Bool, onShot: (Float, SIMD3<Float>) -> Void) -> Bool {
+        let car = unit.car
+        car.input = VehicleInput(throttle: 0, brake: 1, steering: 0, handbrake: true)
+        // Drove off, or got clean away: back to the car.
+        let drivingAway = (player.vehicle.map { abs($0.speedKmh) > 25 } ?? false) && distance > 20
+        let context = crewContext(unit, player: player, chest: chest, stars: stars, dt: dt,
+                                  recall: recall || drivingAway || distance > 70)
+        var arrest = false
+        for officer in unit.crew where officer.isOnFoot {
+            officer.update(context)
+            if officer.canArrest, stars <= 2, player.onFoot, player.standingStill,
+               simd_distance(officer.position, player.position) < 4.2 {
+                arrest = true
+            }
+        }
+        flushShots(player: player, chest: chest, onShot: onShot)
+        if !unit.crewAlive {
+            unit.disabled = true
+            unit.onFoot = false
+            print("[Police] unit down")
+        } else if unit.crew.allSatisfy({ !$0.isOnFoot || !$0.isAlive }) {
+            unit.onFoot = false                  // everyone (still alive) is back in
+        }
+        return arrest
+    }
+
+    /// Officers' rounds this frame: tracers, and damage for hits.
+    private func flushShots(player: PlayerState, chest: SIMD3<Float>, onShot: (Float, SIMD3<Float>) -> Void) {
+        for shot in pendingShots {
+            let hit = Float.random(in: 0 ... 1) < shot.chance
+            world.combat.policeShot(from: shot.muzzle, at: chest, hit: hit, physicsWorld: world.scene.physicsWorld)
+            if hit { onShot(player.onFoot ? 9 : 5, shot.muzzle) }
+        }
+        pendingShots.removeAll(keepingCapacity: true)
+    }
+
+    // MARK: - Being shot at
+
+    /// The officer nearest the aim line (on foot, upright or down), as for pedestrians.
+    func officerTarget(from origin: SIMD3<Float>, direction: SIMD3<Float>, maxDistance: Float,
+                       coneCos: Float) -> (index: Int, point: SIMD3<Float>, alignment: Float)? {
+        var best: (Int, SIMD3<Float>, Float)?
+        var bestScore = Float.greatestFiniteMagnitude
+        for (i, officer) in officers.enumerated() where officer.isOnFoot && officer.isAlive {
+            let point = officer.chest
+            let offset = point - origin
+            let distance = simd_length(offset)
+            guard distance > 0.3, distance < maxDistance else { continue }
+            let alignment = simd_dot(offset / distance, direction)
+            guard alignment > coneCos else { continue }
+            let score = (1 - alignment) * 40 + distance * 0.05
+            if score < bestScore { bestScore = score; best = (i, point, alignment) }
+        }
+        return best.map { (index: $0.0, point: $0.1, alignment: $0.2) }
+    }
+
+    /// A bullet (or a blade) hit officer `index`. Returns true if it killed them.
+    @discardableResult
+    func hitOfficer(_ index: Int, lethal: Bool, direction: SIMD3<Float>, damage: Float = 55) -> Bool {
+        guard officers.indices.contains(index) else { return false }
+        let killed = officers[index].hit(lethal: lethal, direction: direction, damage: damage)
+        if killed { print("[Police] officer down") }
+        return killed
+    }
+
+    /// Up to `limit` officers on foot within `radius` (Focus markers).
+    func focusOfficers(near point: SIMD3<Float>, radius: Float, limit: Int) -> [(index: Int, chest: SIMD3<Float>, legs: SIMD3<Float>)] {
+        var list: [(index: Int, chest: SIMD3<Float>, legs: SIMD3<Float>, distance: Float)] = []
+        for (i, officer) in officers.enumerated() where officer.isActive {
+            let d = simd_distance(officer.position, point)
+            if d < radius { list.append((i, officer.chest, officer.legs, d)) }
+        }
+        list.sort { $0.distance < $1.distance }
+        return list.prefix(limit).map { (index: $0.index, chest: $0.chest, legs: $0.legs) }
+    }
+
+    /// A round hit cruiser `car` at `point`: through the glass (upper body,
+    /// between the pillars) it can hit whoever's still inside. Returns true if
+    /// an officer was hit.
+    func shootCruiser(_ car: VehicleController, at point: SIMD3<Float>, direction: SIMD3<Float>) -> Bool {
+        guard let unit = units.first(where: { $0.car === car }), unit.deployed else { return false }
+        let local = car.node.presentation.simdConvertPosition(point, from: nil)
+        let size = car.spec.bodySize
+        let cabin = local.y > -size.y * 0.05 && abs(local.z) < size.z * 0.3
+        guard cabin else { return false }
+        let inside = unit.crew.filter { $0.state == .inCar && $0.isAlive }
+        guard let victim = inside.randomElement(), Float.random(in: 0 ... 1) < 0.75 else { return false }
+        victim.hit(lethal: true, direction: direction, damage: 60)
+        if !unit.crewAlive {
+            unit.disabled = true
+            unit.car.input = VehicleInput(throttle: 0, brake: 1, steering: 0, handbrake: false)
+            print("[Police] cruiser crew killed")
+        }
+        return true
+    }
+
+    /// Positions of armed police the player should know about (on-foot officers,
+    /// chasing cruisers that can see you, the helicopter) and how recently each
+    /// fired (s), for the off-screen threat indicator.
+    func threats() -> [(position: SIMD3<Float>, sinceShot: Float)] {
+        var list: [(position: SIMD3<Float>, sinceShot: Float)] = []
+        for officer in officers where officer.isActive {
+            list.append((officer.chest, officer.sinceShot))
+        }
+        for unit in units where unit.deployed && !unit.disabled && !unit.onFoot && unit.sees {
+            // Cooldowns count down after a shot: a fresh one means it just fired.
+            list.append((unit.car.worldPosition + SIMD3<Float>(0, 1.2, 0), max(1.6 - unit.fireCooldown, 0)))
+        }
+        if let heli = helicopter, heli.isActive { list.append((heli.position, max(2.6 - heliFireCooldown, 0))) }
+        return list
     }
 
     private func nearestNode(_ roads: RoadNetwork, _ p: SIMD3<Float>) -> Int {

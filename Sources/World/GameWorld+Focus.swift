@@ -52,6 +52,26 @@ extension GameWorld {
                                                 screen: s, distance: distance))
             }
         }
+        // Officers on foot: chest and legs, like anyone else.
+        for cop in police?.focusOfficers(near: origin, radius: 34, limit: 4) ?? [] {
+            let key = 1000 + cop.index
+            if refresh || focusVisibility[key] == nil {
+                focusVisibility[key] = scene.physicsWorld.rayTestWithSegment(
+                    from: SCNVector3(eye), to: SCNVector3(cop.chest),
+                    options: [.collisionBitMask: PhysicsCategory.world,
+                              .searchMode: SCNPhysicsWorld.TestSearchMode.any.rawValue]).isEmpty
+            }
+            guard focusVisibility[key] == true else { continue }
+            let distance = simd_distance(origin, cop.chest)
+            if let s = project(cop.chest) {
+                focusMarkers.append(FocusMarker(kind: .lethal, point: cop.chest, pedestrian: nil, vehicle: nil,
+                                                screen: s, distance: distance, officer: cop.index))
+            }
+            if let s = project(cop.legs) {
+                focusMarkers.append(FocusMarker(kind: .nonLethal, point: cop.legs, pedestrian: nil, vehicle: nil,
+                                                screen: s, distance: distance, officer: cop.index))
+            }
+        }
         // Weak points: a front tyre on each police cruiser within 30 m.
         for case let car as VehicleController in vehicles.vehicles where car.isPolice && car.node.parent != nil && !car.isPunctured {
             let distance = simd_distance(car.worldPosition, origin)
@@ -83,6 +103,46 @@ extension GameWorld {
             if d < bestDistance { bestDistance = d; best = marker }
         }
         return best
+    }
+
+    /// GTA 6's off-screen threat glow: armed police out of view light up the
+    /// screen edge on their side, brighter while they're shooting.
+    func updateThreatIndicators(camera: SCNNode, viewport: CGSize) {
+        guard let overlay else { return }
+        guard let police, let lens = camera.camera, viewport.width > 1, viewport.height > 1 else {
+            overlay.writeThreats([])
+            return
+        }
+        let sources = police.threats()
+        guard !sources.isEmpty else {
+            overlay.writeThreats([])
+            return
+        }
+        let projection = simd_float4x4(lens.projectionTransform(withViewportSize: viewport))
+        let world = camera.simdWorldTransform
+        let view = simd_inverse(world)
+        let viewProjection = projection * view
+        let eye = camera.simdWorldPosition
+        var list: [OverlayFeed.Threat] = []
+        for source in sources {
+            let distance = simd_distance(source.position, eye)
+            guard distance < 75 else { continue }
+            let clip = viewProjection * SIMD4<Float>(source.position, 1)
+            if clip.w > 0.1 {
+                let ndc = SIMD2<Float>(clip.x, clip.y) / clip.w
+                if abs(ndc.x) < 0.92, abs(ndc.y) < 0.92 { continue }        // in view: no glow
+            }
+            let local = view * SIMD4<Float>(source.position, 1)
+            var direction = SIMD2<Float>(local.x, local.y)
+            if simd_length(direction) < 0.01 { direction = SIMD2<Float>(0, -1) }
+            if local.z > 0, abs(local.x) < 0.5 { direction = SIMD2<Float>(local.x, -1) }   // right behind: bottom edge
+            let angle = atan2(-direction.y, direction.x)
+            let firing: Float = source.sinceShot < 0.8 ? 1 : 0.45
+            let near = min(max(1.15 - distance / 70, 0.3), 1)
+            list.append(OverlayFeed.Threat(angle: angle, strength: firing * near))
+            if list.count == 8 { break }
+        }
+        overlay.writeThreats(list)
     }
 
     private func publishOverlay() {
