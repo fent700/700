@@ -376,7 +376,7 @@ final class ScreenshotTour {
 
     private func finishedWaiting(time: TimeInterval) -> Bool {
         guard let since = waitingSince else { return false }
-        if time - since > 25 { return true }
+        if time - since > 90 { return true }        // the host can be slow to grab a screenshot
         guard time - lastPoll > 0.2 else { return false }
         lastPoll = time
         return FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName(index) + ".done").path)
