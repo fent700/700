@@ -172,11 +172,11 @@ final class CombatSystem {
 
     // MARK: - Melee
 
-    /// Strikes the person in front of `origin` (facing `forward`), if any. Returns true on a hit.
-    @discardableResult
     /// What the last connecting punch or stab did (camera and sound cues).
     private(set) var lastMeleeOutcome: CityLifeSystem.MeleeOutcome = .staggered
 
+    /// Strikes the person in front of `origin` (facing `forward`), if any. Returns true on a hit.
+    @discardableResult
     func melee(_ kind: Melee, from origin: SIMD3<Float>, forward: SIMD3<Float>) -> Bool {
         let range: Float = kind == .knife ? 1.75 : 1.45
         let chest = origin + SIMD3<Float>(0, 1.2, 0)
