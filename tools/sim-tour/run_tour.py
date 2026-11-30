@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--bundle", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--timeout", type=float, default=900)
+    parser.add_argument("--stall", type=float, default=150)
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -52,10 +53,16 @@ def main():
 
     handled = set()
     started = time.time()
+    last_progress = time.time()
     shots = []
     while time.time() - started < args.timeout:
         if launch.poll() is not None:
             print(f"ERROR: the app exited (code {launch.returncode}); see app.log")
+            break
+        # Watchdog: no new screenshot for a long while means the game is stuck.
+        if time.time() - last_progress > args.stall:
+            print(f"ERROR: no tour progress for {args.stall:.0f} s after {len(shots)} screenshots; sampling the app")
+            report_stall(args)
             break
         if os.path.isfile(os.path.join(tour, "finished")):
             print("tour finished")
@@ -79,6 +86,7 @@ def main():
                 subprocess.run(["sips", "-r", "270", png], stdout=subprocess.DEVNULL)
             open(os.path.join(tour, step + ".done"), "w").close()
             shots.append(step)
+            last_progress = time.time()
             print(f"[{time.time() - started:6.1f}s] {stats}")
         time.sleep(0.25)
 
@@ -88,12 +96,47 @@ def main():
         simctl("terminate", args.udid, args.bundle, check=False)
     except Exception:
         pass
-    launch.wait(timeout=20)
+    try:
+        launch.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        launch.kill()
     log.close()
     print(f"{len(shots)} screenshots")
     if not shots or launch.returncode not in (0, None):
         dump_diagnostics(args)
     return 0 if shots else 1
+
+
+def report_stall(args):
+    """Screenshot of the stuck frame, the app's last log lines and a 3 s
+    sample of every thread of the simulator process (main / render thread
+    stacks show where it hangs)."""
+    stuck = os.path.join(args.out, "zz-stall.png")
+    try:
+        subprocess.run(["xcrun", "simctl", "io", args.udid, "screenshot", "--type=png", stuck], timeout=30)
+    except Exception as error:  # noqa: BLE001
+        print(f"stall screenshot failed: {error}")
+    print("---- app.log (tail) ----")
+    try:
+        with open(os.path.join(args.out, "app.log"), errors="replace") as f:
+            print("".join(f.readlines()[-60:]))
+    except OSError:
+        pass
+    process = args.bundle.split(".")[-1]
+    pids = subprocess.run(["pgrep", "-x", process], stdout=subprocess.PIPE, text=True).stdout.split()
+    if not pids:
+        print("no app process found to sample")
+        return
+    report = os.path.join(args.out, "stall-sample.txt")
+    subprocess.run(["sample", pids[0], "3", "-file", report], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=60)
+    try:
+        with open(report, errors="replace") as f:
+            lines = f.readlines()
+        print("---- thread sample (head) ----")
+        print("".join(lines[:260]))
+    except OSError:
+        print("sample failed")
 
 
 def dump_diagnostics(args):
