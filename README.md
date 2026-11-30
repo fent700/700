@@ -388,3 +388,23 @@ A golden-hour Miami-style city: a low sun with strong shadows and light shafts t
 - **Contact shadows:** every car, cruiser, pedestrian, officer and Lucia has a soft multiplied shadow on the ground under it (`ContactShadow`), on top of the sun's shadow map. It keeps moving things grounded past the shadow distance, at night and in building shade.
 - **Air:** by day, sparse sunlit pollen / dust motes drift around you and the odd leaf twirls down, only near trees, palms and shrubs (the builder's vegetation points in 8 m cells), fading out at dusk (`AmbientParticles`).
 - **Cover lots** (`CoverProps`): about one lot in seven on the low-rise blocks (one in fourteen downtown) is a service / construction yard instead of a building. Each has concrete jersey barriers along the street (the F-shape profile), shipping crates with edge battens and braces (sometimes stacked), a pallet stack, a steel dumpster with lids, rim, lift pockets and casters, and ribbed drums. They're built from the raw-wood, brushed-concrete and painted / rusty steel PBR sets, merged into the chunk meshes and given colliders. They're registered as cover for the police, along with the container stacks and parked cars.
+
+## Round 8: wrecks, wake-ups, clouds and lamps
+
+- **Police fire** is raycast: buildings and cars stop rounds (the shooter's own car and the car you're in are ignored), so cover works. Damage: officers 6 on foot / 4 in a car, helicopter 8 / 4.
+- **Police cost:** cruisers use mid LOD (no clear coat), officer cover lists rebuild once a second, officer contexts are built once per stop, far officers aren't re-posed. Wedged cruisers back out longer each time and re-route; flipped or hopelessly stuck ones bail out near you or are swapped for a fresh unit out of sight.
+- **Rollovers:** the anti-roll only helps between ~12° and ~33° and never catches a fast roll, and there's no auto-righting. A car on its roof or side is dead: the pedals fade out, Exit works at any speed and drops you beside the wreck.
+- **WASTED:** the screen fades to black (composite pass), and Lucia comes round on the nearest plaza bench, seated and slumped (rig sit pose). A slow, long-lens shot circles her with letterbox bars and the HUD hidden until you touch any control; then she stands up and control returns.
+- **Weapon wheel:** eight tiles in a ring, Weapons / Items tabs, name and category in the middle, a white frame on the highlighted tile, a teal glow and ammo on the equipped one. Behind it the world is blurred (system blur plus a composite blur with a slight colour split) and time runs at 0.15×.
+- **Focus:** the world goes grey and a touch darker (strong reds keep their colour), so the white-glowing people and red police stand out.
+- **Street lights:** a light pool under every street lamp and yard mast at night, one additive mesh (one draw call), so lit roads show at any distance. Four real lights (was three) are picked from 60 m every 0.15 s and fade in fast.
+- **Under lamps:** headlights dip to ~40 % in well-lit streets, and the night exposure lift eases off there (slow adaptation), so nothing blows out.
+- **Clouds:**
+  - The sky's cloud field uses an integer hash shared bit-for-bit with a CPU copy (`CloudField`), so the cloud you see crossing the sun is the one that dims the light.
+  - Cover drifts between scattered puffs and nearly overcast over minutes.
+  - A cloud over the sun drops direct light to ~30 %, fades the shadows, raises the sky fill, and fades the haze glow, road streak and light shafts.
+- **Quality vs speed:** full graphics on foot and driving slowly. Above 75 km/h a lighter variant kicks in (shadows to 50 m, LOD ×0.82, dimmer AO, fewer cloud octaves) until you're back under 50 km/h. Resolution, traffic and people stay the same, so the switch doesn't hitch or pop. The readout shows `(fast)`.
+- **Camera:** vertical FOV 40° (speed adds up to 9°).
+- **Contact shadow:** Lucia's is placed on the ground each frame (a ray down, tilted to the surface), fades as she leaves the ground and is faint in direct sun. People and officers lose theirs while down, cars while tipped.
+- **Air:** pollen motes are bigger and brighter, up to 30/s in front of the camera near plants; leaves are twice the size, up to 2.4/s.
+- **Composite pass cost:** at rest the edge softness uses one ring of taps (a second ring only when hurt or for the wheel), and the reflection filter is 5 bilinear taps.
