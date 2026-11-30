@@ -143,13 +143,22 @@ final class EnvironmentController {
     }
 
     /// Called after the camera moved for this frame.
+    /// 0 … 1: how much nearby street lighting falls where the player is (from
+    /// `NightLightRig`), smoothed; pulls the night exposure lift back under
+    /// lamps so lit streets (and headlights in them) don't blow out.
+    var localLight: Float = 0
+    private var smoothedLocalLight: Float = 0
+
     func updateView(camera: SCNNode) {
         skyDome?.follow(camera.simdWorldPosition)
         if let lens = camera.camera {
             // Lift exposure at night instead of auto-exposure (which pumps on neon),
             // plus a little extra through sunset / dusk so cars and roads stay readable.
+            // A slow local adaptation: under bright lamps the lift comes back down.
             let night = 1 - timeOfDay.state().sunVisibility
-            lens.exposureOffset = CGFloat(-0.15 + 1.05 * night + 0.22 * duskLift)
+            smoothedLocalLight += (localLight - smoothedLocalLight) * 0.04
+            let adapt = 0.5 * smoothedLocalLight * night
+            lens.exposureOffset = CGFloat(-0.15 + 1.05 * night + 0.22 * duskLift - adapt)
         }
     }
 

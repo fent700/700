@@ -96,7 +96,11 @@ final class NightLightRig {
     private var lampFade: [Float] = []
     private var choice: [Int] = []
     private var lastPick: TimeInterval = -1
-    static let lampLights = 3
+    static let lampLights = 4
+    /// 0 … 1: street light falling on the player / her car right now
+    /// (headlights and exposure tone down under bright lamps).
+    private(set) var localLight: Float = 0
+    private var headlightLevel: Float = 1
 
     init(scene: SCNScene) {
         let spot = SCNLight()
@@ -140,14 +144,31 @@ final class NightLightRig {
                 time: TimeInterval, deltaTime: Float) {
         let night = min(max((darkness - 0.25) / 0.6, 0), 1)
 
-        // Headlights: from the nose, aimed a little down the road.
+        // How lit is it here? Lamp heads within ~16 m of the player / car, nearer counting more.
+        var lit: Float = 0
+        if night > 0 {
+            for head in lampHeads {
+                let dx = head.x - focus.x, dz = head.z - focus.z
+                let d2 = dx * dx + dz * dz
+                guard d2 < 18 * 18 else { continue }
+                let d = d2.squareRoot()
+                let reach: Float = head.y > 9 ? 26 : 16
+                lit += max(0, 1 - d / reach) * (head.y > 9 ? 1.2 : 1)
+            }
+        }
+        localLight = min(lit, 1) * night
+
+        // Headlights: from the nose, aimed a little down the road; dipped under
+        // bright street lights (they'd only wash out what's already lit).
         if let car, night > 0 {
             let forward = car.forwardDirection
             let position = car.worldPosition + forward * 2.1 + SIMD3<Float>(0, 0.75, 0)
             headlight.simdPosition = position
             headlight.simdLook(at: position + forward * 10 - SIMD3<Float>(0, 1.1, 0), up: SIMD3<Float>(0, 1, 0),
                                localFront: SIMD3<Float>(0, 0, -1))
-            headlight.light?.intensity = CGFloat(1150 * night)
+            let target = 1 - 0.62 * min(lit, 1)
+            headlightLevel += (target - headlightLevel) * min(deltaTime * 2.5, 1)
+            headlight.light?.intensity = CGFloat(1150 * night * headlightLevel)
         } else if headlight.light?.intensity != 0 {
             headlight.light?.intensity = 0
         }
@@ -160,15 +181,15 @@ final class NightLightRig {
             }
             return
         }
-        if time - lastPick > 0.3 || lastPick < 0 {
+        if time - lastPick > 0.15 || lastPick < 0 {
             lastPick = time
             choice = nearest(lampHeads, to: focus, count: lamps.count)
         }
         for k in lamps.indices {
             let wanted = k < choice.count ? choice[k] : -1
             if wanted != lampTargets[k] {
-                // Fade out, then jump to the new lamp and fade in.
-                lampFade[k] = max(lampFade[k] - deltaTime * 4, 0)
+                // Fade out (quickly), then jump to the new lamp and fade in.
+                lampFade[k] = max(lampFade[k] - deltaTime * 9, 0)
                 if lampFade[k] == 0 {
                     lampTargets[k] = wanted
                     if wanted >= 0 {
@@ -179,7 +200,7 @@ final class NightLightRig {
                     }
                 }
             } else if wanted >= 0 {
-                lampFade[k] = min(lampFade[k] + deltaTime * 2.5, 1)
+                lampFade[k] = min(lampFade[k] + deltaTime * 6, 1)
             }
             let mast = lampTargets[k] >= 0 && lampHeads[lampTargets[k]].y > 9
             lamps[k].light?.intensity = CGFloat((mast ? 1000 : 620) * night * lampFade[k])
@@ -190,7 +211,7 @@ final class NightLightRig {
         var best: [(Int, Float)] = []
         for (i, head) in heads.enumerated() {
             let d = (head.x - p.x) * (head.x - p.x) + (head.z - p.z) * (head.z - p.z)
-            guard d < 1600 else { continue }                 // within 40 m
+            guard d < 3600 else { continue }                 // within 60 m
             if best.count < count {
                 best.append((i, d))
                 best.sort { $0.1 < $1.1 }
@@ -205,5 +226,83 @@ final class NightLightRig {
             if let at = result.firstIndex(of: target), at != k { result.swapAt(at, k) }
         }
         return result
+    }
+}
+
+/// The warm pool of light every street lamp throws on the road, drawn as soft
+/// additive discs under all of them in one mesh (one draw call), so a lit
+/// street reads from far away. The few real lights (`NightLightRig`) only
+/// cover the lamps nearest the player, which used to make lit stretches of
+/// road appear as you got close. Pools sit just above the asphalt (sidewalk
+/// slabs hide the part over the kerb), fade in with the dark and out by day.
+final class LampPools {
+    let node = SCNNode()
+    private let material = SCNMaterial()
+    private var applied: Float = -1
+
+    init?(scene: SCNScene, lampHeads: [SIMD3<Float>]) {
+        guard !lampHeads.isEmpty else { return nil }
+        var positions: [SIMD3<Float>] = []
+        var uvs: [SIMD2<Float>] = []
+        var indices: [UInt32] = []
+        for head in lampHeads {
+            let mast = head.y > 9
+            let radius: Float = mast ? 15 : 7
+            let center = SIMD3<Float>(head.x, 0.025, head.z)
+            let base = UInt32(positions.count)
+            for (dx, dz) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
+                positions.append(center + SIMD3<Float>(dx * radius, 0, dz * radius))
+                uvs.append(SIMD2<Float>((dx + 1) / 2, (dz + 1) / 2))
+            }
+            indices += [base, base + 2, base + 1, base, base + 3, base + 2]
+        }
+        let vertexSource = SCNGeometrySource(vertices: positions.map { SCNVector3($0) })
+        let uvSource = SCNGeometrySource(textureCoordinates: uvs.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) })
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        let geometry = SCNGeometry(sources: [vertexSource, uvSource], elements: [element])
+
+        material.lightingModel = .constant
+        material.diffuse.contents = LampPools.pool()
+        material.blendMode = .add
+        material.writesToDepthBuffer = false
+        material.readsFromDepthBuffer = true
+        material.isDoubleSided = true
+        material.diffuse.intensity = 0
+        geometry.firstMaterial = material
+        node.geometry = geometry
+        node.name = "LampPools"
+        node.castsShadow = false
+        node.renderingOrder = 4
+        scene.rootNode.addChildNode(node)
+    }
+
+    /// `darkness` as `EnvironmentController.darkness`.
+    func update(darkness: Float) {
+        let night = min(max((darkness - 0.25) / 0.6, 0), 1)
+        let level = 0.42 * night
+        guard abs(level - applied) > 0.005 else { return }
+        applied = level
+        material.diffuse.intensity = CGFloat(level)
+        node.isHidden = level < 0.005
+    }
+
+    /// Warm, soft-edged disc (sodium-ish centre, falling off smoothly).
+    private static func pool() -> UIImage {
+        let size = 128
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            let colors = [UIColor(red: 1, green: 0.78, blue: 0.5, alpha: 1).cgColor,
+                          UIColor(red: 0.55, green: 0.38, blue: 0.22, alpha: 1).cgColor,
+                          UIColor(red: 0.12, green: 0.08, blue: 0.04, alpha: 1).cgColor,
+                          UIColor.black.cgColor] as CFArray
+            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                            locations: [0, 0.3, 0.7, 1]) else { return }
+            let center = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
+            context.cgContext.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center,
+                                                 endRadius: CGFloat(size) / 2, options: [])
+        }
     }
 }
