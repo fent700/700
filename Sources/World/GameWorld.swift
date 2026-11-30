@@ -371,6 +371,10 @@ final class GameWorld {
                             car: player?.drivenVehicle, time: CACurrentMediaTime(), deltaTime: lastDeltaTime)
         police?.cameraPosition = cameraPosition
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
+        cityLife?.playerOnFoot = player?.isIncapacitated == false ? lastOnFootPlayer : nil
+        if let player, let life = cityLife, life.onPunchPlayer == nil {
+            life.onPunchPlayer = { [weak player] from in player?.takePunch(from: from) }
+        }
 
         cityLife?.updatePedestrians(deltaTime: lastDeltaTime, focus: focus, cameraForward: lastCameraForward,
                                     vehicles: vehicles, frustum: frustum)

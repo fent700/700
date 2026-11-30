@@ -137,6 +137,15 @@ final class CityLifeSystem {
         case fleeing
         /// Standing still on the phone to the police (see `WantedSystem.Call`).
         case calling
+        /// A gun pointed at them: hands up (or cowering), facing the gun,
+        /// until it's been off them for a moment, then they run.
+        case surrendering
+        /// Knocked back a step or two by a punch or a stab (still standing).
+        case staggering
+        /// Stabbed once: limping away, holding their side.
+        case wounded
+        /// Fists up, squaring up to the player and throwing punches.
+        case fighting
     }
 
     private struct Pedestrian {
@@ -177,6 +186,19 @@ final class CityLifeSystem {
         /// After getting up (or straight away): run from `fleeFrom` for this long.
         var panic: Float = 0
         var fleeFrom = SIMD3<Float>(repeating: 0)
+        // Melee and threats
+        var health: Float = 100
+        /// Stabbed once: the next stab drops them.
+        var wounded = false
+        /// Squares up when punched (decided at spawn, about 4 in 10).
+        var fighter = false
+        /// Cowers instead of raising their hands at gunpoint.
+        var cowers = false
+        var attackTimer: Float = 0
+        /// ≥ 0 while throwing a punch (seconds into it).
+        var punchTime: Float = -1
+        var punchLanded = false
+        var staggerTime: Float = 0
     }
 
     /// Something that can hit a pedestrian or shunt a traffic car this frame.
@@ -237,6 +259,10 @@ final class CityLifeSystem {
     var activePedestrians: Int { pedestrians.reduce(0) { $0 + ($1.active ? 1 : 0) } }
     /// Pedestrians within range but hidden because they're outside the view frustum (HUD `C`).
     private(set) var culledPedestrians = 0
+    /// The player's position while on foot (people square up to it), nil in a car.
+    var playerOnFoot: SIMD3<Float>?
+    /// A pedestrian's punch landed on the player (from: the puncher's position).
+    var onPunchPlayer: ((SIMD3<Float>) -> Void)?
 
     // MARK: - Setup
 
@@ -866,8 +892,10 @@ final class CityLifeSystem {
             var bob: Float = 0
             if let rig = pedestrianRigs[i], inFrustum || distance <= 14 {
                 // Skinned characters animate everywhere they're drawn (16 joints: cheap).
-                let running = mode == .evading || mode == .fleeing
-                let pace: Float = mode == .evading ? 3 : (mode == .fleeing ? 2.6 : 1)
+                let wounded = pedestrians[i].wounded
+                let running = mode == .evading || (mode == .fleeing && !wounded)
+                let pace: Float = mode == .evading ? 3 : (mode == .fleeing ? (wounded ? 1.2 : 2.6)
+                                                          : (mode == .fighting ? 1.4 : 1))
                 if moving {
                     pedestrians[i].phase = (pedestrians[i].phase + pedestrians[i].speed * dt * 5.2 * pace)
                         .truncatingRemainder(dividingBy: 2 * Float.pi)
@@ -875,7 +903,16 @@ final class CityLifeSystem {
                 let lying = pedestrians[i].tumble > 0.05
                 let stride: Float = moving && !lying ? (running ? 1.55 : 0.75 + 0.2 * pedestrians[i].speed) : 0
                 rig.phone = mode == .calling
-                rig.pose(phase: pedestrians[i].phase, amount: stride, time: lifeTime + Float(i) * 0.7)
+                switch mode {
+                case .surrendering: rig.gesture = pedestrians[i].cowers ? .cower : .handsUp
+                case .fighting: rig.gesture = .guardUp
+                default: rig.gesture = wounded && !lying ? .holdSide : .none
+                }
+                let punchTime = pedestrians[i].punchTime
+                rig.punch = mode == .fighting && punchTime >= 0 ? sin(min(punchTime / 0.42, 1) * Float.pi) : 0
+                rig.stagger = mode == .staggering ? min(pedestrians[i].staggerTime * 3, 1) * min(pedestrians[i].timer * 2.5, 1) : 0
+                rig.pose(phase: pedestrians[i].phase, amount: wounded && moving && !lying ? min(stride, 0.6) : stride,
+                         time: lifeTime + Float(i) * 0.7)
                 bob = stride > 0 ? abs(cos(pedestrians[i].phase)) * 0.022 * min(stride, 1.3) : 0
             } else if pedestrianRigs[i] == nil, distance < pedestrianAnimateRadius && inFrustum {
                 if moving {
@@ -1057,6 +1094,101 @@ final class CityLifeSystem {
             if pedestrians[i].timer <= 0 { startFlee(i, from: pedestrians[i].fleeFrom, duration: 6) }
             return false
 
+        case .surrendering:
+            // Facing the gun; the timer is topped up while it's still on them.
+            pedestrians[i].timer -= dt
+            let toGun = pedestrians[i].fleeFrom - pedestrians[i].position
+            turn(i, toward: simd_normalize(SIMD3<Float>(toGun.x, 0, toGun.z) + SIMD3<Float>(0.0001, 0, 0)), dt: dt)
+            if pedestrians[i].timer <= 0 {
+                startFlee(i, from: pedestrians[i].fleeFrom, duration: Float.random(in: 8 ... 13, using: &rng))
+            }
+            return false
+
+        case .staggering:
+            pedestrians[i].timer -= dt
+            pedestrians[i].staggerTime += dt
+            var position = pedestrians[i].position + pedestrians[i].velocity * dt
+            pedestrians[i].velocity *= exp(-5 * dt)
+            position = keepOutOfBuildings(position)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            if pedestrians[i].timer <= 0 {
+                pedestrians[i].velocity = .zero
+                if pedestrians[i].wounded {
+                    pedestrians[i].mode = .wounded
+                    pedestrians[i].timer = Float.random(in: 12 ... 18, using: &rng)
+                } else if pedestrians[i].fighter, playerOnFoot != nil {
+                    pedestrians[i].mode = .fighting
+                    pedestrians[i].timer = Float.random(in: 10 ... 16, using: &rng)
+                    pedestrians[i].attackTimer = Float.random(in: 0.35 ... 0.7, using: &rng)
+                    pedestrians[i].punchTime = -1
+                } else {
+                    startFlee(i, from: pedestrians[i].fleeFrom, duration: Float.random(in: 7 ... 11, using: &rng))
+                }
+            }
+            return true
+
+        case .wounded:
+            // Limping away from whoever did it, a hand on the wound.
+            pedestrians[i].timer -= dt
+            var away = pedestrians[i].position - pedestrians[i].fleeFrom
+            away.y = 0
+            let length = simd_length(away)
+            away = length > 0.1 ? away / length : SIMD3<Float>(sin(pedestrians[i].yaw), 0, cos(pedestrians[i].yaw))
+            var position = pedestrians[i].position + away * 1.0 * dt
+            position = keepOutOfBuildings(position)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            turn(i, toward: away, dt: dt * 0.6)
+            if pedestrians[i].timer <= 0 { beginReturn(i) }
+            return true
+
+        case .fighting:
+            pedestrians[i].timer -= dt
+            guard let player = playerOnFoot else {
+                startFlee(i, from: pedestrians[i].fleeFrom, duration: 6)
+                return true
+            }
+            pedestrians[i].fleeFrom = player
+            var toPlayer = player - pedestrians[i].position
+            toPlayer.y = 0
+            let distance = simd_length(toPlayer)
+            let facing = distance > 0.05 ? toPlayer / distance : SIMD3<Float>(sin(pedestrians[i].yaw), 0, cos(pedestrians[i].yaw))
+            turn(i, toward: facing, dt: dt)
+            if pedestrians[i].timer <= 0 || distance > 14 {
+                pedestrians[i].punchTime = -1
+                startFlee(i, from: player, duration: 6)
+                return true
+            }
+            if pedestrians[i].punchTime >= 0 {
+                pedestrians[i].punchTime += dt
+                if !pedestrians[i].punchLanded && pedestrians[i].punchTime > 0.21 {
+                    pedestrians[i].punchLanded = true
+                    if distance < 1.4 { onPunchPlayer?(pedestrians[i].position) }
+                }
+                if pedestrians[i].punchTime > 0.42 { pedestrians[i].punchTime = -1 }
+                return false
+            }
+            // Close in to arm's length (circling a little), back off if crowded.
+            var step = SIMD3<Float>(repeating: 0)
+            if distance > 1.15 {
+                step = facing * min(2.3 * dt, distance - 1.0)
+            } else if distance < 0.75 {
+                step = -facing * 1.2 * dt
+            } else {
+                step = RoadNetwork.right(of: facing) * sin(lifeTime * 0.9 + Float(i)) * 0.5 * dt
+            }
+            var position = keepOutOfBuildings(pedestrians[i].position + step)
+            position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
+            pedestrians[i].position = position
+            pedestrians[i].attackTimer -= dt
+            if pedestrians[i].attackTimer <= 0, distance < 1.35 {
+                pedestrians[i].punchTime = 0
+                pedestrians[i].punchLanded = false
+                pedestrians[i].attackTimer = Float.random(in: 0.9 ... 1.6, using: &rng)
+            }
+            return simd_length(step) > 0.3 * dt
+
         case .fleeing:
             pedestrians[i].timer -= dt
             var away = pedestrians[i].position - pedestrians[i].fleeFrom
@@ -1066,7 +1198,7 @@ final class CityLifeSystem {
             // A little weave so a crowd doesn't run in lockstep.
             let weave = sin(pedestrians[i].timer * 1.7 + Float(i)) * 0.35
             let direction = simd_normalize(away + RoadNetwork.right(of: away) * weave)
-            var position = pedestrians[i].position + direction * 4.6 * dt
+            var position = pedestrians[i].position + direction * (pedestrians[i].wounded ? 1.4 : 4.6) * dt
             position = keepOutOfBuildings(position)
             position.y = roads.groundHeight(at: SIMD2<Float>(position.x, position.z))
             pedestrians[i].position = position
@@ -1386,6 +1518,11 @@ final class CityLifeSystem {
             pedestrians[i].tumble = 0
             pedestrians[i].dead = false
             pedestrians[i].panic = 0
+            pedestrians[i].health = 100
+            pedestrians[i].wounded = false
+            pedestrians[i].fighter = Float.random(in: 0 ... 1, using: &rng) < 0.4
+            pedestrians[i].cowers = Float.random(in: 0 ... 1, using: &rng) < 0.3
+            pedestrians[i].punchTime = -1
             setPedestrianSolid(i, true)
             pedestrians[i].velocity = .zero
             pedestrians[i].onRoad = false
@@ -1839,7 +1976,8 @@ extension CityLifeSystem {
         var bestDistance = radius
         for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
             let mode = pedestrians[i].mode
-            guard mode != .knocked, mode != .recovering, mode != .calling else { continue }
+            guard mode != .knocked, mode != .recovering, mode != .calling, mode != .surrendering,
+                  mode != .fighting, mode != .staggering else { continue }
             let d = simd_distance(pedestrians[i].position, point)
             if d > 2 && d < bestDistance { bestDistance = d; best = i }
         }
@@ -1883,12 +2021,14 @@ extension CityLifeSystem {
         return nil
     }
 
-    /// Everyone within `radius` of `point` (still standing) runs from it.
-    func panic(around point: SIMD3<Float>, radius: Float) {
+    /// Everyone within `radius` of `point` (still standing) runs from it
+    /// (except pedestrian `excluded`, and anyone mid-stagger).
+    func panic(around point: SIMD3<Float>, radius: Float, except excluded: Int = -1) {
         for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            guard i != excluded else { continue }
             let mode = pedestrians[i].mode
             // Callers stay on the phone (GTA 6: witnesses film and phone it in).
-            guard mode != .knocked, mode != .recovering, mode != .calling else { continue }
+            guard mode != .knocked, mode != .recovering, mode != .calling, mode != .staggering else { continue }
             let d = simd_distance(pedestrians[i].position, point)
             guard d < radius else { continue }
             if mode == .fleeing {
@@ -1898,6 +2038,117 @@ extension CityLifeSystem {
             }
             startFlee(i, from: point, duration: Float.random(in: 7 ... 12, using: &rng))
         }
+    }
+
+    // MARK: Gunpoint and fist fights
+
+    /// The player is pointing a gun at pedestrian `i` (call every frame while
+    /// aimed): they freeze, hands up or cowering, facing the gun. Fighters drop
+    /// the fight; the wounded and the fleeing keep going.
+    func threaten(_ i: Int, from gun: SIMD3<Float>) {
+        guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active, !pedestrians[i].dead else { return }
+        switch pedestrians[i].mode {
+        case .knocked, .recovering, .evading, .staggering, .wounded:
+            return
+        case .surrendering:
+            pedestrians[i].timer = max(pedestrians[i].timer, 1.4)
+            pedestrians[i].fleeFrom = gun
+            return
+        case .fleeing:
+            // Running people mostly keep running; close up, they freeze.
+            guard simd_distance(pedestrians[i].position, gun) < 7 else { return }
+        default:
+            break
+        }
+        endCrossing(i)
+        pedestrians[i].mode = .surrendering
+        pedestrians[i].timer = Float.random(in: 1.8 ... 2.6, using: &rng)
+        pedestrians[i].fleeFrom = gun
+        pedestrians[i].pause = 0
+        pedestrians[i].punchTime = -1
+    }
+
+    /// People near someone waving a gun about back off and run (not the one at
+    /// gunpoint, not those already frozen).
+    func scare(around point: SIMD3<Float>, radius: Float, except excluded: Int) {
+        for i in 0..<CityLifeSystem.pedestrianPoolSize where pedestrians[i].active && !pedestrians[i].dead {
+            guard i != excluded else { continue }
+            switch pedestrians[i].mode {
+            case .walking, .waitingToCross, .crossing, .returning, .stunned:
+                let d = simd_distance(pedestrians[i].position, point)
+                guard d < radius else { continue }
+                // Not everyone at once: the nearest react first.
+                if Float.random(in: 0 ... 1, using: &rng) < 0.55 + 0.45 * (1 - d / radius) {
+                    startFlee(i, from: point, duration: Float.random(in: 6 ... 10, using: &rng))
+                }
+            default:
+                continue
+            }
+        }
+    }
+
+    enum MeleeOutcome {
+        /// Rocked back (or blocked) but still standing.
+        case staggered
+        /// Stabbed: stumbles back holding their side.
+        case wounded
+        /// Punched out cold (gets up later).
+        case downed
+        /// Second stab: down for good.
+        case killed
+    }
+
+    /// A punch or stab from the player at `attacker` (moving along `direction`).
+    /// Punches take about three to put someone down; fighters block some and
+    /// square up afterwards. The first stab makes them stagger back clutching
+    /// their side; the second drops them.
+    func meleeHit(_ i: Int, knife: Bool, from attacker: SIMD3<Float>, direction: SIMD3<Float>) -> MeleeOutcome {
+        guard i >= 0, i < CityLifeSystem.pedestrianPoolSize, pedestrians[i].active, !pedestrians[i].dead else {
+            return .staggered
+        }
+        var flat = SIMD3<Float>(direction.x, 0, direction.z)
+        flat = simd_length(flat) > 1e-3 ? simd_normalize(flat) : SIMD3<Float>(0, 0, 1)
+        let lying = pedestrians[i].mode == .knocked || pedestrians[i].mode == .recovering
+        if knife {
+            if pedestrians[i].wounded || lying {
+                hitPedestrian(i, direction: flat, force: 1.6, lethal: true, from: attacker)
+                return .killed
+            }
+            endCrossing(i)
+            pedestrians[i].wounded = true
+            pedestrians[i].health -= 55
+            pedestrians[i].mode = .staggering
+            pedestrians[i].velocity = flat * 2.6
+            pedestrians[i].timer = 0.85
+            pedestrians[i].staggerTime = 0
+            pedestrians[i].fleeFrom = attacker
+            pedestrians[i].punchTime = -1
+            return .wounded
+        }
+        if lying {
+            hitPedestrian(i, direction: flat, force: 1.2, lethal: false, from: attacker, downTime: 1.5)
+            return .downed
+        }
+        // Squared up and not mid-swing: some punches are blocked.
+        let blocked = pedestrians[i].mode == .fighting && pedestrians[i].punchTime < 0
+            && Float.random(in: 0 ... 1, using: &rng) < 0.3
+        pedestrians[i].health -= blocked ? 10 : Float.random(in: 28 ... 40, using: &rng)
+        if pedestrians[i].health <= 0 {
+            hitPedestrian(i, direction: flat, force: 3.4, lethal: false, from: attacker, downTime: 2.5)
+            pedestrians[i].health = 45          // gets up groggy
+            return .downed
+        }
+        endCrossing(i)
+        let wasFighting = pedestrians[i].mode == .fighting
+        pedestrians[i].mode = .staggering
+        pedestrians[i].velocity = flat * (blocked ? 1.2 : 2.9)
+        pedestrians[i].timer = blocked ? 0.3 : 0.55
+        pedestrians[i].staggerTime = 0
+        pedestrians[i].fleeFrom = attacker
+        pedestrians[i].punchTime = -1
+        // Someone already squaring up keeps at it (staggering hands back to fighting).
+        if wasFighting { pedestrians[i].fighter = true }
+        return .staggered
     }
 
     fileprivate func startFlee(_ i: Int, from point: SIMD3<Float>, duration: Float) {

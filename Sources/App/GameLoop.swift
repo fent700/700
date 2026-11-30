@@ -71,7 +71,9 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
             tour.update(time: time, context: ScreenshotTour.Context(player: player, world: world, input: input))
         }
         // Focus slows the world (physics too); the camera and the meters run in real time.
-        let targetScale: Float = player?.vitals.isFocusing == true ? 0.3 : 1
+        // The weapon wheel slows it too, a little less.
+        let wheelOpen = input?.isWeaponWheelOpen == true && player?.controlMode == .onFoot
+        let targetScale: Float = player?.vitals.isFocusing == true ? 0.3 : (wheelOpen ? 0.35 : 1)
         timeScale += (targetScale - timeScale) * min(1, Float(deltaTime) * 7)
         if abs(timeScale - targetScale) < 0.01 { timeScale = targetScale }
         if let physics = world?.scene.physicsWorld, abs(Float(physics.speed) - timeScale) > 0.005 {
@@ -114,7 +116,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
             lastMemorySampleTime = time
         }
 
-        let snapshot = HUDSnapshot(mode: player.controlMode,
+        var snapshot = HUDSnapshot(mode: player.controlMode,
                                    interactPrompt: player.interactPrompt,
                                    weapon: player.weapon,
                                    hasWeapons: player.hasWeapons,
@@ -149,6 +151,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    lodCulled: world?.culledCount ?? 0,
                                    clock: GameLoop.clockText(world?.environment.timeOfDay.hour),
                                    performance: performanceText())
+        snapshot.debugWheel = player.debugWheelSlot
 
         // Mode / prompt changes go out immediately; numbers are throttled.
         let isUrgent = snapshot.mode != lastPublished.mode

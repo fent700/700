@@ -19,6 +19,10 @@ struct InputSnapshot {
     var interactPressed = false
     /// Cycle the held weapon (unarmed → pistol → knife).
     var weaponPressed = false
+    /// Weapon wheel: open (time slows) and the weapon picked on release
+    /// (`CharacterRig.Weapon` raw value, one-shot).
+    var weaponWheelOpen = false
+    var weaponSelected: Int?
     /// Attack button: held (pistol aim / fire) and the press itself (melee swing).
     var attackHeld = false
     var attackPressed = false
@@ -43,6 +47,10 @@ final class InputState {
     func pressJump() { lock.withLock { current.jumpPressed = true } }
     func pressInteract() { lock.withLock { current.interactPressed = true } }
     func pressWeapon() { lock.withLock { current.weaponPressed = true } }
+    func setWeaponWheel(_ open: Bool) { lock.withLock { current.weaponWheelOpen = open } }
+    func selectWeapon(_ raw: Int) { lock.withLock { current.weaponSelected = raw } }
+    /// Read without consuming (the game loop slows time while the wheel is open).
+    var isWeaponWheelOpen: Bool { lock.withLock { current.weaponWheelOpen } }
     func pressFocus() { lock.withLock { current.focusPressed = true } }
     func setAttack(_ isHeld: Bool) {
         lock.withLock {
@@ -61,6 +69,7 @@ final class InputState {
             current.jumpPressed = false
             current.interactPressed = false
             current.weaponPressed = false
+            current.weaponSelected = nil
             current.attackPressed = false
             current.focusPressed = false
             return snapshot

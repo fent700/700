@@ -174,18 +174,37 @@ final class CombatSystem {
 
     /// Strikes the person in front of `origin` (facing `forward`), if any. Returns true on a hit.
     @discardableResult
+    /// What the last connecting punch or stab did (camera and sound cues).
+    private(set) var lastMeleeOutcome: CityLifeSystem.MeleeOutcome = .staggered
+
     func melee(_ kind: Melee, from origin: SIMD3<Float>, forward: SIMD3<Float>) -> Bool {
         let range: Float = kind == .knife ? 1.75 : 1.45
         let chest = origin + SIMD3<Float>(0, 1.2, 0)
         guard let life = cityLife,
               let target = life.aimTarget(from: chest, direction: simd_normalize(forward), maxDistance: range + 0.4,
                                           coneCos: cos(Float.pi * (kind == .knife ? 70 : 55) / 180)) else { return false }
-        let lethal = kind == .knife
-        life.hitPedestrian(target.index, direction: forward, force: lethal ? 1.8 : 3.6, lethal: lethal, from: origin)
+        let outcome = life.meleeHit(target.index, knife: kind == .knife, from: origin, direction: forward)
+        lastMeleeOutcome = outcome
         hitMarkerTime = 0
-        hitMarkerLethal = lethal
-        life.panic(around: origin, radius: lethal ? 18 : 10)
-        report(lethal ? .murder : .assault, at: origin, heat: [.face])
+        switch outcome {
+        case .killed:
+            hitMarkerLethal = true
+            life.panic(around: origin, radius: 18, except: target.index)
+            report(.murder, at: origin, heat: [.face])
+        case .wounded:
+            hitMarkerLethal = true
+            life.panic(around: origin, radius: 14, except: target.index)
+            report(.assault, at: origin, heat: [.face, .weapon])
+        case .downed:
+            hitMarkerLethal = false
+            life.panic(around: origin, radius: 9, except: target.index)
+            report(.assault, at: origin, heat: [.face])
+        case .staggered:
+            // A scuffle: onlookers back away; the one being hit may square up.
+            hitMarkerLethal = false
+            life.panic(around: origin, radius: 5, except: target.index)
+            report(.assault, at: origin, heat: [.face])
+        }
         return true
     }
 

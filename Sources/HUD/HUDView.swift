@@ -20,6 +20,7 @@ struct HUDView: View {
     @ObservedObject var model: HUDModel
     let minimap: MinimapFeed
     let overlay: OverlayFeed
+    @StateObject private var wheel = WeaponWheelModel()
 
     var body: some View {
         let snapshot = model.snapshot
@@ -69,6 +70,14 @@ struct HUDView: View {
                 .padding(12)
                 .allowsHitTesting(false)
 
+                if (wheel.isOpen || snapshot.debugWheel >= 0) && snapshot.mode == .onFoot {
+                    let debugSlot = snapshot.debugWheel >= 0 && snapshot.debugWheel < WeaponWheelModel.slots.count
+                        ? snapshot.debugWheel : nil
+                    WeaponWheelOverlay(highlighted: wheel.isOpen ? wheel.highlighted : debugSlot,
+                                       current: snapshot.weapon, magazine: snapshot.magazine,
+                                       spare: snapshot.spareRounds)
+                }
+
                 if let lockpick = snapshot.lockpick {
                     LockpickGauge(progress: lockpick).offset(y: 46)
                 }
@@ -107,7 +116,8 @@ struct HUDView: View {
                 HStack {
                     Spacer()
                     ActionCluster(mode: snapshot.mode, interactPrompt: snapshot.interactPrompt,
-                                  weapon: snapshot.weapon, hasWeapons: snapshot.hasWeapons, input: input)
+                                  weapon: snapshot.weapon, hasWeapons: snapshot.hasWeapons, input: input,
+                                  wheel: wheel)
                 }
             }
             .padding(.trailing, 20)
@@ -128,6 +138,7 @@ private struct ActionCluster: View {
     let weapon: Int
     let hasWeapons: Bool
     let input: InputState
+    let wheel: WeaponWheelModel
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 14) {
@@ -136,9 +147,8 @@ private struct ActionCluster: View {
                     input.pressFocus()
                 }
                 if mode == .onFoot, hasWeapons {
-                    PressButton(title: "Switch weapon", glyph: weaponGlyph, diameter: 60) {
-                        input.pressWeapon()
-                    }
+                    // Tap: next weapon. Hold: the weapon wheel (drag to pick, lift to equip).
+                    WeaponWheelButton(glyph: weaponGlyph, diameter: 60, input: input, wheel: wheel)
                 }
                 if let interactPrompt {
                     PressButton(title: interactPrompt, glyph: .symbol(interactSymbol(interactPrompt)), diameter: 64) {

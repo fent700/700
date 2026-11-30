@@ -166,6 +166,24 @@ final class PedInstance {
     /// Holding a phone to the right ear (calling the police).
     var phone = false
 
+    /// Whole-body reactions laid over the walk cycle.
+    enum Gesture: UInt8 {
+        case none
+        /// Gun pointed at them: arms raised high, a slight tremble.
+        case handsUp
+        /// Crouched, arms over the head.
+        case cower
+        /// Stabbed: hunched, right hand clutching the side.
+        case holdSide
+        /// Fists up (fighting back); `punch` extends the right arm.
+        case guardUp
+    }
+    var gesture = Gesture.none
+    /// 0 … 1: right jab extension (guard only).
+    var punch: Float = 0
+    /// 0 … 1: hit reaction, snapping the upper body back.
+    var stagger: Float = 0
+
     init(model: PedModel) {
         self.model = model
         node.name = "ped.\(model.name)"
@@ -238,6 +256,80 @@ final class PedInstance {
         set(.spine, q(-0.4 * twist, y) * q(0.03 * min(a, 1.5) + breathe, x))
         set(.chest, q(-1.1 * twist, y) * q(breathe, x))
         set(.neck, q(0.5 * twist, y) * q(-0.03 * min(a, 1.5), x))
+        applyGesture(time: time, moving: a > 0.05)
+    }
+
+    /// Rotations about X: negative raises a limb forward (it hangs along −Y,
+    /// the body faces +Z) and positive bends the spine forward; about Z the
+    /// left arm (+X side) swings out with positive angles, the right with negative.
+    private func applyGesture(time: Float, moving: Bool) {
+        let x = SIMD3<Float>(1, 0, 0), y = SIMD3<Float>(0, 1, 0), z = SIMD3<Float>(0, 0, 1)
+        func q(_ angle: Float, _ axis: SIMD3<Float>) -> simd_quatf { simd_quatf(angle: angle, axis: axis) }
+        var drop: Float = 0
+        switch gesture {
+        case .none:
+            break
+        case .handsUp:
+            let tremble = 0.025 * sin(time * 21)
+            set(.shoulderL, q(-2.5 + tremble, x) * q(0.34, z) * model.armDown[0])
+            set(.shoulderR, q(-2.5 - tremble, x) * q(-0.34, z) * model.armDown[1])
+            set(.elbowL, q(-0.6, model.elbowAxis[0]))
+            set(.elbowR, q(-0.6, model.elbowAxis[1]))
+            set(.chest, q(-0.07, x))
+            set(.neck, q(0.06 + tremble, x))
+        case .cower:
+            drop = 0.38
+            set(.hipL, q(-1.25, x) * q(0.14, z))
+            set(.hipR, q(-1.25, x) * q(-0.14, z))
+            set(.kneeL, q(2.0, x))
+            set(.kneeR, q(2.0, x))
+            set(.ankleL, q(-0.75, x))
+            set(.ankleR, q(-0.75, x))
+            set(.spine, q(0.42, x))
+            set(.chest, q(0.3, x))
+            set(.neck, q(0.35, x))
+            // Forearms crossed over the head.
+            set(.shoulderL, q(-2.3, x) * q(-0.3, z) * model.armDown[0])
+            set(.shoulderR, q(-2.3, x) * q(0.3, z) * model.armDown[1])
+            set(.elbowL, q(-2.1, model.elbowAxis[0]))
+            set(.elbowR, q(-2.1, model.elbowAxis[1]))
+        case .holdSide:
+            let sway = moving ? 0.05 * sin(time * 6) : 0
+            set(.spine, q(0.3, x) * q(-0.12 + sway, z))
+            set(.chest, q(0.16, x))
+            set(.neck, q(-0.12, x))
+            // Right hand pressed to the right side of the belly; left arm out for balance.
+            set(.shoulderR, q(-0.4, x) * q(0.3, z) * model.armDown[1])
+            set(.elbowR, q(-1.8, model.elbowAxis[1]))
+            set(.shoulderL, q(-0.25, x) * q(0.28, z) * model.armDown[0])
+            set(.elbowL, q(-0.55, model.elbowAxis[0]))
+        case .guardUp:
+            if !moving {
+                drop = 0.05
+                set(.hipL, q(-0.18, x))
+                set(.hipR, q(-0.12, x))
+                set(.kneeL, q(0.32, x))
+                set(.kneeR, q(0.26, x))
+                set(.ankleL, q(-0.14, x))
+                set(.ankleR, q(-0.14, x))
+            }
+            let p = min(max(punch, 0), 1)
+            let bounce = 0.04 * sin(time * 7)
+            set(.shoulderL, q(-1.3 + bounce, x) * q(-0.22, z) * model.armDown[0])
+            set(.elbowL, q(-2.05, model.elbowAxis[0]))
+            set(.shoulderR, q(-1.25 - 0.3 * p - bounce, x) * q(0.22 * (1 - p), z) * model.armDown[1])
+            set(.elbowR, q(-2.05 + 1.85 * p, model.elbowAxis[1]))
+            set(.spine, q(0.12, x))
+            set(.chest, q(0.06, x) * q(-0.38 * p, y))
+            set(.neck, q(-0.05, x) * q(0.3 * p, y))
+        }
+        if stagger > 0.001 {
+            let s = min(stagger, 1)
+            set(.spine, q(-0.32 * s, x) * joints[PedModel.Joint.spine.rawValue].simdOrientation)
+            set(.chest, q(-0.18 * s, x) * joints[PedModel.Joint.chest.rawValue].simdOrientation)
+            set(.neck, q(-0.3 * s, x) * joints[PedModel.Joint.neck.rawValue].simdOrientation)
+        }
+        joints[0].simdPosition = model.rest[0] - SIMD3<Float>(0, drop, 0)
     }
 
     private func set(_ joint: PedModel.Joint, _ rotation: simd_quatf) {

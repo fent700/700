@@ -145,6 +145,11 @@ final class PlayerController {
 
     // Combat.
     private var fireCooldown: Float = 0
+    /// Gunpoint: seconds the gun has been on someone; cooldowns for the
+    /// bystanders backing off and the 911 call.
+    private var brandishTime: Float = 0
+    private var scareCooldown: Float = 0
+    private var brandishReportCooldown: Float = 0
     /// Driven car's velocity last frame (crash shake); nil on foot.
     private var lastDriveVelocity: SIMD3<Float>?
     private var meleeTime: Float = -1          // < 0: no swing in progress
@@ -263,6 +268,13 @@ final class PlayerController {
         }
     }
 
+    /// A pedestrian's punch landed (they fight back when hit).
+    func takePunch(from attacker: SIMD3<Float>) {
+        guard case .onFoot = state else { return }
+        takeDamage(Float.random(in: 6 ... 10))
+        cameraRig.shake(0.22, rate: 22)
+    }
+
     /// Send her tumbling (from on foot or any scripted move).
     func knockDown(velocity: SIMD3<Float>) {
         switch state {
@@ -328,6 +340,9 @@ final class PlayerController {
     func debugEndFocus() { vitals.endFocus() }
 
     func debugHeal() { vitals.restore() }
+
+    /// Screenshot tour: draw the weapon wheel (-1 closed, 0…5 highlighted, 6 open).
+    var debugWheelSlot = -1
 
     func debugSetWeapon(_ weapon: CharacterRig.Weapon) {
         guard avatar.hasWeapons || weapon == .none else { return }
@@ -438,6 +453,10 @@ final class PlayerController {
         switch state {
         case .onFoot:
             if input.weaponPressed, avatar.hasWeapons, meleeTime < 0 { cycleWeapon() }
+            if let raw = input.weaponSelected, avatar.hasWeapons || raw == 0, meleeTime < 0,
+               let weapon = CharacterRig.Weapon(rawValue: raw), weapon != avatar.weapon {
+                avatar.weapon = weapon
+            }
             updateOnFoot(deltaTime: deltaTime, input: input)
             guard case .onFoot = state else { break }          // knocked down this frame
             updateCombat(deltaTime: Float(deltaTime), input: input)
@@ -773,6 +792,7 @@ final class PlayerController {
     /// Knife / fists: tap for a slash / jab (one hit at the swing's peak).
     private func updateCombat(deltaTime dt: Float, input: InputSnapshot) {
         fireCooldown -= dt
+        brandishReportCooldown -= dt
         let position = avatar.worldPosition
         let yaw = cameraRig.yaw
         let cameraForward = SIMD3<Float>(-sin(yaw), 0, -cos(yaw))
@@ -832,6 +852,27 @@ final class PlayerController {
                 targetIndex = marker.pedestrian
                 lethal = marker.kind == .lethal
                 weakPoint = marker.vehicle
+            }
+            // Gunpoint: whoever the gun is on freezes (hands up or cowering);
+            // people nearby back away; held on someone, a witness calls it in.
+            if let life = world.cityLife {
+                let held = targetIndex ?? life.aimTarget(from: rayStart, direction: aimDirection, maxDistance: 30,
+                                                          coneCos: cos(Float.pi * 12 / 180))?.index
+                if let held {
+                    life.threaten(held, from: position)
+                    brandishTime += dt
+                    if brandishTime > 2.5, brandishReportCooldown <= 0 {
+                        brandishReportCooldown = 25
+                        world.combat.report(.assault, at: position, heat: [.face, .weapon])
+                    }
+                } else {
+                    brandishTime = 0
+                }
+                scareCooldown -= dt
+                if scareCooldown <= 0 {
+                    scareCooldown = 0.8
+                    life.scare(around: position, radius: 11, except: held ?? -1)
+                }
             }
             let toAim = aimPoint - chest
             let pitchTarget = atan2(toAim.y, max(simd_length(SIMD2<Float>(toAim.x, toAim.z)), 0.1))
