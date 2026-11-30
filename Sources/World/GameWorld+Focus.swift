@@ -109,6 +109,9 @@ extension GameWorld {
     /// screen edge on their side, brighter while they're shooting.
     func updateThreatIndicators(camera: SCNNode, viewport: CGSize) {
         guard let overlay else { return }
+        // 15 Hz is plenty for an edge glow.
+        threatFrame &+= 1
+        if threatFrame % 2 != 0 { return }
         guard let police, let lens = camera.camera, viewport.width > 1, viewport.height > 1 else {
             overlay.writeThreats([])
             return

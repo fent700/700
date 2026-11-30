@@ -65,6 +65,12 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                 world.apply(budget)
                 onRenderScaleChange?(budget.renderScale)
             }
+            // Full graphics on foot / driving slowly, the lighter variant at speed.
+            if let player, let budget = governor.setSpeed(kmh: player.vehicleSpeedKmh,
+                                                          driving: player.controlMode == .driving,
+                                                          deltaTime: Float(deltaTime)) {
+                world.apply(budget)
+            }
         }
 
         if let tour, let player, let world, let input {
@@ -73,7 +79,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
         // Focus slows the world (physics too); the camera and the meters run in real time.
         // The weapon wheel slows it too, a little less.
         let wheelOpen = input?.isWeaponWheelOpen == true && player?.controlMode == .onFoot
-        let targetScale: Float = player?.vitals.isFocusing == true ? 0.3 : (wheelOpen ? 0.35 : 1)
+        let targetScale: Float = player?.vitals.isFocusing == true ? 0.3 : (wheelOpen ? 0.15 : 1)
         timeScale += (targetScale - timeScale) * min(1, Float(deltaTime) * 7)
         if abs(timeScale - targetScale) < 0.01 { timeScale = targetScale }
         if let physics = world?.scene.physicsWorld, abs(Float(physics.speed) - timeScale) > 0.005 {
@@ -177,7 +183,7 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
 
     private func performanceText() -> String {
         guard let governor else { return "" }
-        var text = "THERM \(governor.thermalLabel) · \(governor.tierLabel)"
+        var text = "THERM \(governor.thermalLabel) · \(governor.tierLabel)\(governor.drivingFast ? " (fast)" : "")"
         if governor.gpuMilliseconds > 0 { text += String(format: " · GPU %.1f ms", governor.gpuMilliseconds) }
         if let headroom = governor.headroomMB { text += " · \(headroom) MB free" }
         if let life = world?.cityLife {

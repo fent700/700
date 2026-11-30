@@ -48,13 +48,15 @@ enum AtmosphereTechnique {
         var fade: Float = 0
         /// Whole-frame blur, 0 … 1 (weapon wheel open).
         var fullBlur: Float = 0
+        /// Focus: world greyed out, 0 … 1.
+        var focusGrey: Float = 0
     }
 
     /// Symbol name for each `GdaFrame` field, with its GLSL-style type.
     private static let symbols: [(field: String, type: String)] = [
         ("gdaView", "mat4"), ("gdaInverseView", "mat4"), ("gdaLens", "vec4"), ("gdaSun", "vec4"),
         ("gdaSunColor", "vec4"), ("gdaHaze", "vec4"), ("gdaParams", "vec4"),
-        ("gdaVision", "vec4"), ("gdaVision2", "vec4"),
+        ("gdaVision", "vec4"), ("gdaVision2", "vec4"), ("gdaVision3", "vec4"),
     ]
     private static func symbolName(_ field: String) -> String { field + "Symbol" }
 
@@ -130,5 +132,6 @@ enum AtmosphereTechnique {
         set("gdaVision", vector(SIMD4<Float>(vision.bottomShade, vision.edgeBlur, vision.desaturate, vision.red)))
         set("gdaVision2", vector(SIMD4<Float>(vision.pulse, Float(viewport.width / viewport.height), vision.flash,
                                               vision.fullBlur)))
+        set("gdaVision3", vector(SIMD4<Float>(vision.focusGrey, 0, 0, 0)))
     }
 }

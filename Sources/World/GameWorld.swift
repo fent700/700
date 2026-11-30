@@ -47,6 +47,7 @@ final class GameWorld {
     var focusMarkers: [FocusMarker] = []
     var focusAspect: Float = 2
     var focusFrame = 0
+    var threatFrame = 0
     /// Line-of-sight cache for Focus (pedestrian index → clear, refreshed every few frames).
     var focusVisibility: [Int: Bool] = [:]
     /// Written for the HUD overlay (markers, hit marker).
@@ -419,7 +420,7 @@ final class GameWorld {
         let glowTarget: Float = (player?.vitals.isFocusing == true && player?.controlMode == .onFoot) ? 1 : 0
         if focusGlow != glowTarget {
             focusGlow = glowTarget > focusGlow ? min(focusGlow + 0.13, 1) : max(focusGlow - 0.13, 0)
-            FocusHighlight.set(focusGlow * 0.8, on: focusGlowPeople)
+            FocusHighlight.set(focusGlow * 1.1, on: focusGlowPeople)
             FocusHighlight.set(focusGlow, on: focusGlowPolice)
         }
 

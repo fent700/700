@@ -144,7 +144,9 @@ struct WeaponWheelOverlay: View {
             let radiusX = min(geometry.size.width * 0.2, 190)
             let radiusY = min(geometry.size.height * 0.31, 128)
             ZStack {
-                Color.black.opacity(0.42)
+                // A real backdrop blur (works on every render path), darkened.
+                Rectangle().fill(.ultraThinMaterial)
+                Color.black.opacity(0.38)
                 RadialGradient(colors: [Color.clear, Color.black.opacity(0.35)], center: .center,
                                startRadius: 120, endRadius: max(geometry.size.width, geometry.size.height) * 0.6)
 

@@ -348,8 +348,8 @@ struct ThreatOverlay: View {
                                                                           glow.opacity(0)]),
                                                        center: edge, startRadius: 0, endRadius: along / 2))
                 }
+                _ = tick                       // redraw on every timeline tick
             }
-            .id(Int(tick * 20))
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

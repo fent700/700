@@ -132,6 +132,10 @@ final class PerformanceGovernor: @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
 
     // Render-thread state.
+    /// Driving fast: the lighter "fast" variant of the current tier (see `budget(for:)`).
+    private(set) var drivingFast = false
+    private var fastTime: Float = 0
+    private var slowTime2: Float = 0
     private var tier: Tier = .full
     /// Cap from frame drops / GPU load (moves one tier at a time).
     private var loadTier: Tier = .full
@@ -190,7 +194,39 @@ final class PerformanceGovernor: @unchecked Sendable {
     /// The budget the game starts with (before the first evaluation).
     var initialBudget: Budget { budget(for: .full) }
 
+    /// Full graphics on foot and driving slowly; driving fast trades the
+    /// expensive distance work (shadow reach, LOD distances, AO, cloud detail)
+    /// for frame rate. Resolution, traffic and people stay as they are, so the
+    /// switch is cheap and nothing pops away. Hysteresis: fast above 75 km/h
+    /// for 1 s, back below 50 km/h for 2 s. Returns a budget when it changes.
+    func setSpeed(kmh: Float, driving: Bool, deltaTime: Float) -> Budget? {
+        let speed = driving ? abs(kmh) : 0
+        if speed > 75 { fastTime += deltaTime } else { fastTime = 0 }
+        if speed < 50 { slowTime2 += deltaTime } else { slowTime2 = 0 }
+        if !drivingFast, fastTime > 1 {
+            drivingFast = true
+            return budget(for: tier)
+        }
+        if drivingFast, slowTime2 > 2 {
+            drivingFast = false
+            return budget(for: tier)
+        }
+        return nil
+    }
+
     func budget(for tier: Tier) -> Budget {
+        var budget = baseBudget(for: tier)
+        if drivingFast {
+            budget.shadowDistance = min(budget.shadowDistance, 50)
+            budget.lodScale = min(budget.lodScale, 0.82)
+            budget.ambientOcclusion = min(budget.ambientOcclusion, 0.45)
+            budget.lightShafts = min(budget.lightShafts, 0.7)
+            budget.cloudOctaves = min(budget.cloudOctaves, 3)
+        }
+        return budget
+    }
+
+    private func baseBudget(for tier: Tier) -> Budget {
         switch tier {
         case .high:
             return Budget(tier: .high, shadowDistance: max(settings.maxShadowDistance, 110),

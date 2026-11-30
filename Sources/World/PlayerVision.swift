@@ -16,6 +16,7 @@ struct PlayerVision {
     private var low: Float = 0
     private var beatClock: Float = 0
     private var wheel: Float = 0
+    private var focus: Float = 0
 
     mutating func update(deltaTime dt: Float, health: Float, sinceDamage: Float, dead: Bool,
                          speedKmh: Float, driving: Bool, aiming: Bool, focusing: Bool,
@@ -26,7 +27,7 @@ struct PlayerVision {
         }
         let speed = min(abs(speedKmh) / 160, 1)
         approach(&shade, 0.12 + (driving ? 0.1 * speed : 0) + (aiming ? 0.05 : 0), rate: 2)
-        approach(&blur, 0.18 + (driving ? 0.22 * speed : 0) - (aiming || focusing ? 0.1 : 0), rate: 2.5)
+        approach(&blur, 0.13 + (driving ? 0.2 * speed : 0) - (aiming || focusing ? 0.08 : 0), rate: 2.5)
 
         let fraction = health / PlayerVitals.maxHealth
         let lowTarget: Float = dead ? 1 : smoothstep(0.5, 0.1, fraction)
@@ -50,9 +51,13 @@ struct PlayerVision {
         vision.flash = flash
         vision.fade = fade
         // Weapon wheel: the world goes soft and a little grey behind it.
-        wheel += ((wheelOpen ? 1 : 0) - wheel) * min(step * 10, 1)
+        // Per-frame easing: the game clock is slowed right when these turn on.
+        wheel += ((wheelOpen ? 1 : 0) - wheel) * 0.25
         vision.fullBlur = wheel
         vision.desaturate = max(vision.desaturate, 0.35 * wheel)
+        // Focus: grey world (eases in over ~0.3 s).
+        focus += ((focusing ? 1 : 0) - focus) * 0.2
+        vision.focusGrey = focus
         return vision
     }
 

@@ -28,6 +28,7 @@ struct GdaFrame {
     float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on, w: fade to black
     float4 gdaVision;          // x: bottom shade, y: edge blur, z: desaturation, w: red edges
     float4 gdaVision2;         // x: heartbeat squeeze 0…1, y: width / height, z: flash, w: full-screen blur (weapon wheel)
+    float4 gdaVision3;         // x: Focus grey-out 0…1
 };
 
 struct GdaQuadIn {
@@ -193,18 +194,24 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     float radial = length(fromCentre) / (0.5 * length(float2(aspect, 1.0)));     // 0 centre … 1 corner
     float squeeze = frame.gdaVision2.x;
     float full = saturate(frame.gdaVision2.w);
-    float edge = max(smoothstep(0.42 - 0.12 * squeeze, 1.0, radial) * vision.y, full);
-    if (edge > 0.02) {
+    float edge = max(smoothstep(0.5 - 0.15 * squeeze, 1.0, radial) * vision.y, full);
+    if (edge > 0.03) {
         float2 texel = 1.0 / float2(float(colorSampler.get_width()), float(colorSampler.get_height()));
         float radius = edge * (7.0 + 9.0 * full);
         float3 sum = color * 2.0;
         float total = 2.0;
+        // One ring of 8 bilinear taps for the slight resting softness; a second,
+        // inner ring only when it's strong (hurt, the weapon wheel).
+        bool strong = edge > 0.22;
         for (int i = 0; i < 8; i++) {
             float angle = float(i) * 0.785398 + 0.3927;
             float2 offset = float2(cos(angle), sin(angle)) * radius * texel;
             sum += colorSampler.sample(linear, in.uv + offset).rgb;
-            sum += colorSampler.sample(linear, in.uv + offset * 0.45).rgb;
-            total += 2.0;
+            total += 1.0;
+            if (strong) {
+                sum += colorSampler.sample(linear, in.uv + offset * 0.45).rgb;
+                total += 1.0;
+            }
         }
         color = mix(color, sum / total, saturate(edge * 2.5));
         if (full > 0.01) {
@@ -218,15 +225,15 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     if (frame.gdaParams.x > 0.5) {
         // 3×3 tent filter over the half-resolution trace (premultiplied, so
         // averaging is correct): no per-pixel march speckle, soft water edges.
-        float2 rt = 1.25 / float2(float(reflectSampler.get_width()), float(reflectSampler.get_height()));
-        float4 reflection = float4(0.0);
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                float w = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
-                reflection += reflectSampler.sample(linear, in.uv + float2(float(x), float(y)) * rt) * w;
-            }
-        }
-        reflection /= 16.0;
+        // Five bilinear taps (centre + diagonals, each covering four texels): the
+        // same smoothing as a 3×3 tent at about half the reads.
+        float2 rt = 1.0 / float2(float(reflectSampler.get_width()), float(reflectSampler.get_height()));
+        float4 reflection = reflectSampler.sample(linear, in.uv) * 4.0;
+        reflection += reflectSampler.sample(linear, in.uv + float2(0.75, 0.75) * rt);
+        reflection += reflectSampler.sample(linear, in.uv + float2(-0.75, 0.75) * rt);
+        reflection += reflectSampler.sample(linear, in.uv + float2(0.75, -0.75) * rt);
+        reflection += reflectSampler.sample(linear, in.uv + float2(-0.75, -0.75) * rt);
+        reflection /= 8.0;
         color = color * (1.0 - reflection.a) + reflection.rgb;
     }
 
@@ -257,6 +264,13 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     // edge (under the controls), stronger at speed.
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
     color = mix(color, float3(luma), saturate(vision.z));
+    // Focus: the world goes grey and a touch darker so the highlighted people
+    // (white rim glow) and police (red) stand out; strong reds keep their colour.
+    float focusGrey = saturate(frame.gdaVision3.x);
+    if (focusGrey > 0.001) {
+        float redness = saturate((color.r - max(color.g, color.b)) * 4.0 / max(color.r, 0.05) - 0.4);
+        color = mix(color, float3(luma) * 0.88, focusGrey * 0.92 * (1.0 - redness));
+    }
     float redMask = smoothstep(0.35 - 0.15 * squeeze, 1.05, radial) * vision.w;
     color = mix(color, float3(luma * 0.55 + 0.05, luma * 0.08, luma * 0.08), saturate(redMask));
     color *= 1.0 - smoothstep(0.55, 1.0, radial) * squeeze * 0.35;
