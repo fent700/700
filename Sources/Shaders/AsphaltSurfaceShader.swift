@@ -103,11 +103,15 @@ enum AsphaltSurfaceShader {
 
     // Water only lies on (near-)horizontal faces: curb sides and slab edges stay dry.
     float gdaFlat = saturate((dot(normalize(_surface.geometryNormal), gdaUp) - 0.7) * 3.3);
-    float gdaPuddle = smoothstep(0.55, 0.64, gdaN) * saturate(gdaWetness * 1.6) * gdaRange * gdaFlat;
+    float gdaPuddle = smoothstep(0.52, 0.66, gdaN) * saturate(gdaWetness * 1.6) * gdaRange * gdaFlat;
     float gdaDamp = saturate(gdaWetness * (0.25 + 1.1 * gdaN)) * gdaRange * gdaFlat;
 
     // Wet surfaces absorb more light; standing water over tar is nearly black.
-    _surface.diffuse.rgb *= mix(1.0, 0.55, saturate(gdaDamp)) * mix(1.0, 0.45, gdaPuddle);
+    // In a puddle the road is under a film of water: dark, and its texture
+    // barely reads (pulled toward its own average), so the reflection is what you see.
+    float3 gdaAlbedo = _surface.diffuse.rgb * mix(1.0, 0.55, saturate(gdaDamp));
+    float gdaLuma = dot(gdaAlbedo, float3(0.3, 0.59, 0.11));
+    _surface.diffuse.rgb = mix(gdaAlbedo, float3(gdaLuma) * 0.3, gdaPuddle);
 
     // Micro grain close to the camera: value noise with its analytic gradient,
     // used for both a roughness grain and a small normal tilt.
@@ -143,7 +147,7 @@ enum AsphaltSurfaceShader {
 
     // Puddles are flat; distant normal-map detail is flattened to stop shimmer;
     // up close (outside puddles) the micro grain tilts the normal a little.
-    float gdaFlatten = saturate(gdaPuddle * 0.9 + (1.0 - gdaDetail) * 0.6);
+    float gdaFlatten = saturate(gdaPuddle + (1.0 - gdaDetail) * 0.6);
     float3 gdaNormal = normalize(mix(_surface.normal, gdaUp, gdaFlatten));
     float gdaMicro = 0.06 * gdaDetail * (1.0 - saturate(gdaPuddle * 1.5));
     gdaNormal = normalize(gdaNormal - (gdaAxisX * gdaSlope.x + gdaAxisZ * gdaSlope.y) * gdaMicro);

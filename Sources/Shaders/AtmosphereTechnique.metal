@@ -111,11 +111,14 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     float3 faceNormal = normalize(cross(viewY - view, viewX - view));
     if (abs(dot(faceNormal, upView)) < 0.85) { return half4(0.0); }
 
-    // Puddles (sharp) and damp asphalt (weaker), as in the asphalt shader at wetness 0.55.
+    // Standing water mirrors; damp asphalt only gives a faint, blurred sheen.
+    // (A strong reflection over the whole damp road took on the road's mottled
+    // wet/dry pattern and looked like the road texture, not water.) Same mask
+    // as the asphalt shader at wetness 0.55.
     float noise = gda_ssr_noise(world.xz * 0.11) * 0.65 + gda_ssr_noise(world.xz * 0.11 * 2.7 + float2(13.7, 7.3)) * 0.35;
-    float puddle = smoothstep(0.55, 0.64, noise) * saturate(0.55 * 1.6);
+    float puddle = smoothstep(0.52, 0.66, noise);
     float damp = saturate(0.55 * (0.25 + 1.1 * noise));
-    float reflectivity = saturate(puddle + damp * 0.6) * range;
+    float reflectivity = saturate(puddle * 0.97 + damp * 0.1 * (1.0 - puddle)) * range;
     if (reflectivity < 0.02) { return half4(0.0); }
 
     float3 V = normalize(view);
@@ -127,7 +130,7 @@ fragment half4 gda_ssr_trace(GdaQuadOut in [[stage_in]],
     // March: geometric steps (fine near the surface, long further out), jittered
     // per pixel so the step pattern dithers away instead of banding.
     float jitter = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
-    float t = 0.12 * (1.0 + jitter);
+    float t = 0.12 * (1.0 + 0.4 * jitter);
     float previousT = 0.0;
     float hitT = -1.0;
     float2 hitUV = float2(0.0);
@@ -179,7 +182,17 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     float4 scene = colorSampler.sample(point, in.uv);
     float3 color = scene.rgb;
     if (frame.gdaParams.x > 0.5) {
-        float4 reflection = reflectSampler.sample(linear, in.uv);   // premultiplied
+        // 3×3 tent filter over the half-resolution trace (premultiplied, so
+        // averaging is correct): no per-pixel march speckle, soft water edges.
+        float2 rt = 1.25 / float2(float(reflectSampler.get_width()), float(reflectSampler.get_height()));
+        float4 reflection = float4(0.0);
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                float w = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
+                reflection += reflectSampler.sample(linear, in.uv + float2(float(x), float(y)) * rt) * w;
+            }
+        }
+        reflection /= 16.0;
         color = color * (1.0 - reflection.a) + reflection.rgb;
     }
 

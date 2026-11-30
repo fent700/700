@@ -15,6 +15,9 @@ enum WindowShader {
     float gdaPane = 1.0 - smoothstep(0.12, 0.25, _surface.roughness);
     _surface.metalness = mix(_surface.metalness, 0.88, gdaPane);
     _surface.roughness = mix(_surface.roughness, 0.05, gdaPane);
+    // Glass is flat: the wall's plaster / stone normal map made panes mirror a
+    // speckled, asphalt-like mess. Panes use the face normal.
+    _surface.normal = normalize(mix(_surface.normal, _surface.geometryNormal, gdaPane));
     """
 
     static func apply(to material: SCNMaterial) {

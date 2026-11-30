@@ -482,7 +482,15 @@ final class LODSystem {
         var sweep = SIMD3<Float>(lightTravel.x, 0, lightTravel.z)
         let sweepLength = simd_length(sweep)
         sweep = sweepLength > 1e-3 ? sweep / sweepLength : .zero
-        let casterRange = shadowDistance + shadowReach
+        // How far a shadow runs per metre of height: 1 / tan(elevation). At a low
+        // golden-hour sun a 40 m block's shadow is 150 m+, so a fixed reach let
+        // off-screen buildings and palms be culled with their shadows still in
+        // view, and shadows blinked out as you looked around.
+        let travel = simd_length(lightTravel) > 1e-3 ? simd_normalize(lightTravel) : SIMD3<Float>(0, -1, 0)
+        let sinElevation = max(-travel.y, 0.05)
+        let shadowPerMetre = min(sqrt(max(1 - sinElevation * sinElevation, 0)) / sinElevation, 8)
+        let maxSweep = shadowDistance + 20
+        let casterRange = shadowDistance + min(shadowReach + 60 * shadowPerMetre, 260)
 
         for entity in entities {
             let distance: Float
@@ -496,7 +504,9 @@ final class LODSystem {
                     // Off screen: keep it only if its shadow can reach into view.
                     visible = false
                     if distance < casterRange {
-                        let offset = sweep * shadowReach
+                        let height = max(bounds.max.y, 1)
+                        let reach = min(max(shadowReach, height * shadowPerMetre), maxSweep)
+                        let offset = sweep * reach
                         let swept = (simd_min(bounds.min, bounds.min + offset), simd_max(bounds.max, bounds.max + offset))
                         visible = frustum.intersects(min: swept.0, max: swept.1, margin: 2)
                     }
@@ -508,8 +518,16 @@ final class LODSystem {
                 distance = max(simd_distance(camera, position) - entity.radius, 0)
                 if let frustum, distance > 12 {
                     let reach = entity.radius + 1.5
+                    // Palms and trees are ~3–4 radii tall: test spheres along the shadow.
+                    let shadowLength = min(entity.radius * 3.5 * shadowPerMetre, maxSweep)
                     visible = frustum.intersects(center: position, radius: reach)
-                        || (distance < shadowDistance && frustum.intersects(center: position + sweep * 10, radius: reach + 10))
+                    if !visible, distance < shadowDistance + shadowLength {
+                        var along: Float = 6
+                        while along <= shadowLength + 0.1, !visible {
+                            visible = frustum.intersects(center: position + sweep * along, radius: reach + 4)
+                            along += 8
+                        }
+                    }
                 }
             } else {
                 continue
