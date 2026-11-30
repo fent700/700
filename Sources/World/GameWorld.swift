@@ -374,7 +374,8 @@ final class GameWorld {
                 look = vision.update(deltaTime: lastDeltaTime, health: player.vitals.health,
                                      sinceDamage: player.vitals.sinceDamage, dead: player.isDead,
                                      speedKmh: player.vehicleSpeedKmh, driving: player.controlMode == .driving,
-                                     aiming: player.isAiming, focusing: player.vitals.isFocusing)
+                                     aiming: player.isAiming, focusing: player.vitals.isFocusing,
+                                     fade: player.screenFade)
             }
             AtmosphereTechnique.update(technique, camera: camera, viewport: viewport, lighting: lighting, vision: look)
         }

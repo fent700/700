@@ -109,7 +109,10 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
            player.isAiming == lastPublished.aiming, (wanted?.stars ?? 0) == lastPublished.wantedStars,
            (wanted?.status.rawValue ?? 0) == lastPublished.wantedStatus, vitals.isFocusing == lastPublished.focusing,
            hurt == lastPublished.hurt, ((wanted?.bustedTime ?? 0) > 0) == lastPublished.busted,
-           ((wanted?.wastedTime ?? 0) > 0) == lastPublished.wasted { return }
+           ((wanted?.wastedTime ?? 0) > 0) == lastPublished.wasted,
+           player.isCinematic == lastPublished.cinematic,
+           (player.isCinematic || player.screenFade > 0.3) == lastPublished.hudHidden,
+           player.drivenCarWrecked == lastPublished.carWrecked { return }
 
         if time - lastMemorySampleTime >= 1 {
             memoryMB = MemoryUsage.footprintMB()
@@ -153,6 +156,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
                                    performance: performanceText())
         snapshot.debugWheel = player.debugWheelSlot
         snapshot.carWrecked = player.drivenCarWrecked
+        snapshot.cinematic = player.isCinematic
+        snapshot.hudHidden = player.isCinematic || player.screenFade > 0.3
 
         // Mode / prompt changes go out immediately; numbers are throttled.
         let isUrgent = snapshot.mode != lastPublished.mode
@@ -160,7 +165,8 @@ final class GameLoop: NSObject, SCNSceneRendererDelegate {
             || snapshot.aiming != lastPublished.aiming || snapshot.wantedStars != lastPublished.wantedStars
             || snapshot.busted != lastPublished.busted || snapshot.wasted != lastPublished.wasted
             || snapshot.wantedStatus != lastPublished.wantedStatus || snapshot.focusing != lastPublished.focusing
-            || snapshot.hurt != lastPublished.hurt
+            || snapshot.hurt != lastPublished.hurt || snapshot.hudHidden != lastPublished.hudHidden
+            || snapshot.cinematic != lastPublished.cinematic || snapshot.carWrecked != lastPublished.carWrecked
         guard snapshot != lastPublished,
               isUrgent || time - lastPublishTime >= hudPublishInterval else { return }
 

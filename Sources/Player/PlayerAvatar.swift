@@ -36,6 +36,8 @@ final class PlayerAvatar {
     /// One-off upper-body action (punch, slash, carjack pull, slim jim) and its progress.
     var action: CharacterRig.Action = .none
     var actionPhase: Float = 0
+    /// 0 standing … 1 sitting (see `CharacterRig.Input.sit`).
+    var sit: Float = 0
     /// Pistol kick (set to 1 on a shot; decays here) and aim pitch.
     var recoil: Float = 0
     var aimPitch: Float = 0
@@ -150,6 +152,7 @@ final class PlayerAvatar {
                                           lookYaw: look.headYaw + look.spineYaw, weapon: weapon, deltaTime: deltaTime)
         rigInput.action = action
         rigInput.actionPhase = actionPhase
+        rigInput.sit = sit
         rigInput.recoil = recoil
         rigInput.aimPitch = aimPitch
         rig.update(rigInput)

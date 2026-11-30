@@ -31,18 +31,18 @@ final class AmbientParticles {
         motes.particleImage = AmbientParticles.dot()
         motes.birthRate = 0.05
         motes.birthLocation = .volume
-        motes.emitterShape = SCNBox(width: 20, height: 5, length: 20, chamferRadius: 0)
+        motes.emitterShape = SCNBox(width: 13, height: 3.5, length: 9, chamferRadius: 0)
         motes.particleLifeSpan = 6
         motes.particleLifeSpanVariation = 2
-        motes.particleSize = 0.02
-        motes.particleSizeVariation = 0.012
+        motes.particleSize = 0.05
+        motes.particleSizeVariation = 0.025
         motes.particleVelocity = 0.12
         motes.particleVelocityVariation = 0.1
         motes.spreadingAngle = 180
         motes.acceleration = SCNVector3(0.02, 0.015, 0)
         motes.blendMode = .additive
         motes.isLightingEnabled = false
-        motes.particleColor = UIColor(red: 0.95, green: 0.86, blue: 0.66, alpha: 0.7)
+        motes.particleColor = UIColor(red: 1, green: 0.93, blue: 0.75, alpha: 1)
         motes.isAffectedByGravity = false
         motes.sortingMode = .none
         let twinkle = CAKeyframeAnimation()
@@ -54,11 +54,11 @@ final class AmbientParticles {
         leaves.particleImage = AmbientParticles.leaf()
         leaves.birthRate = 0.01
         leaves.birthLocation = .volume
-        leaves.emitterShape = SCNBox(width: 16, height: 2.5, length: 16, chamferRadius: 0)
+        leaves.emitterShape = SCNBox(width: 12, height: 2.5, length: 10, chamferRadius: 0)
         leaves.particleLifeSpan = 7
         leaves.particleLifeSpanVariation = 2
-        leaves.particleSize = 0.06
-        leaves.particleSizeVariation = 0.02
+        leaves.particleSize = 0.11
+        leaves.particleSizeVariation = 0.03
         leaves.particleVelocity = 0.5
         leaves.particleVelocityVariation = 0.3
         leaves.emittingDirection = SCNVector3(0.3, -1, 0.15)
@@ -88,7 +88,8 @@ final class AmbientParticles {
 
     /// `daylight` 0 (night) … 1 (sun up and visible).
     func update(focus: SIMD3<Float>, cameraForward: SIMD3<Float>, daylight: Float, deltaTime dt: Float) {
-        node.simdPosition = focus + cameraForward * 5 + SIMD3<Float>(0, 1.6, 0)
+        // In front of the camera, where they can be seen (not all round her).
+        node.simdPosition = focus + cameraForward * 6 + SIMD3<Float>(0, 1.4, 0)
         refresh -= dt
         guard refresh <= 0 else { return }
         refresh = 0.5
@@ -104,15 +105,15 @@ final class AmbientParticles {
         }
         let density = min(plants / 6, 1)
         let day = min(max(daylight, 0), 1)
-        let targetMotes = (1.5 + 11 * density) * day
-        let targetLeaves = 0.9 * min(plants / 4, 1) * day * day
+        let targetMotes = (4 + 26 * density) * day
+        let targetLeaves = 2.4 * min(plants / 3, 1) * day * day
         moteRate += (targetMotes - moteRate) * 0.5
         leafRate += (targetLeaves - leafRate) * 0.5
         motes.birthRate = CGFloat(max(moteRate, 0.05))
         leaves.birthRate = CGFloat(max(leafRate, 0.01))
         // Warmer glints in the low sun; nothing visible at night.
-        let glow = CGFloat(0.25 + 0.75 * day)
-        motes.particleColor = UIColor(red: 0.95 * glow, green: 0.86 * glow, blue: 0.66 * glow, alpha: 0.7 * glow)
+        let glow = CGFloat(0.3 + 0.7 * day)
+        motes.particleColor = UIColor(red: 1 * glow, green: 0.93 * glow, blue: 0.75 * glow, alpha: glow)
     }
 
     private static func key(_ x: Float, _ z: Float) -> Int64 {

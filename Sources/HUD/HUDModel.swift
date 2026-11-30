@@ -66,6 +66,9 @@ struct HUDSnapshot: Equatable {
     var performance: String = ""
     /// The car is on its roof / side: pedals fade out, only Exit is left.
     var carWrecked = false
+    /// Fading to black / the wake-up shot: HUD hidden, letterbox bars.
+    var hudHidden = false
+    var cinematic = false
     /// Screenshot tour: show the weapon wheel (-1 closed, 0…5 highlighted slot, 6 open).
     var debugWheel: Int = -1
 }

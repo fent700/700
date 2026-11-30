@@ -73,6 +73,8 @@ struct HUDView: View {
                 }
                 .padding(12)
                 .allowsHitTesting(false)
+                .opacity(snapshot.hudHidden ? 0 : 1)
+                .animation(.easeInOut(duration: 0.6), value: snapshot.hudHidden)
 
                 if (wheel.isOpen || snapshot.debugWheel >= 0) && snapshot.mode == .onFoot {
                     let debugSlot = snapshot.debugWheel >= 0 && snapshot.debugWheel < WeaponWheelModel.slots.count
@@ -88,7 +90,7 @@ struct HUDView: View {
                 if snapshot.arrest > 0 && !snapshot.busted {
                     ArrestRing(progress: snapshot.arrest).offset(y: -70)
                 }
-                if snapshot.wasted {
+                if snapshot.wasted && !snapshot.hudHidden {
                     EndCard(title: "wasted", color: HUDPalette.lethal)
                 } else if snapshot.busted {
                     EndCard(title: "busted", color: .white)
@@ -105,6 +107,7 @@ struct HUDView: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 62)
+            .opacity(snapshot.hudHidden ? 0 : 1)
 
             if snapshot.mode == .driving {
                 VStack {
@@ -126,6 +129,25 @@ struct HUDView: View {
             }
             .padding(.trailing, 20)
             .padding(.bottom, 16)
+            // Hidden during the fade and the wake-up shot; touches still reach the
+            // thumbstick / camera zones underneath, which is what ends the shot.
+            .opacity(snapshot.hudHidden ? 0 : 1)
+            .allowsHitTesting(!snapshot.hudHidden)
+            .animation(.easeInOut(duration: 0.6), value: snapshot.hudHidden)
+
+            // Cinematic letterbox for the wake-up shot.
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    Color.black.frame(height: geometry.size.height * 0.085)
+                    Spacer()
+                    Color.black.frame(height: geometry.size.height * 0.085)
+                }
+                .offset(y: 0)
+                .opacity(snapshot.cinematic ? 1 : 0)
+                .animation(.easeInOut(duration: 0.9), value: snapshot.cinematic)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
 
             if let loading = model.loading {
                 LoadingOverlay(status: loading)

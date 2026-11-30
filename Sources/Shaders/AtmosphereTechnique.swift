@@ -44,6 +44,8 @@ enum AtmosphereTechnique {
         var pulse: Float = 0
         /// Hit flash, 0 … 1.
         var flash: Float = 0
+        /// Fade to black, 0 … 1 (WASTED → waking up).
+        var fade: Float = 0
     }
 
     /// Symbol name for each `GdaFrame` field, with its GLSL-style type.
@@ -122,7 +124,7 @@ enum AtmosphereTechnique {
         set("gdaSunColor", vector(SIMD4<Float>(lighting.sunColor, lighting.sunGlow)))
         set("gdaHaze", vector(SIMD4<Float>(lighting.hazeColor, lighting.hazeDensity)))
         set("gdaParams", vector(SIMD4<Float>(lighting.reflections ? 1 : 0, lighting.hazeFalloff,
-                                             lighting.haze ? 1 : 0, 0)))
+                                             lighting.haze ? 1 : 0, vision.fade)))
         set("gdaVision", vector(SIMD4<Float>(vision.bottomShade, vision.edgeBlur, vision.desaturate, vision.red)))
         set("gdaVision2", vector(SIMD4<Float>(vision.pulse, Float(viewport.width / viewport.height), vision.flash, 0)))
     }

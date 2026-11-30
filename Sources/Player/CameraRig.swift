@@ -25,9 +25,9 @@ import simd
 ///
 /// All methods are called on SceneKit's render thread.
 final class CameraRig {
-    /// Vertical FOV. 48° is ~88° horizontal in landscape on a 19.5:9 phone; wider
-    /// made everything look small on a handheld screen.
-    static let defaultFieldOfView: Float = 48
+    /// Vertical FOV. 40° is ~77° horizontal in landscape on a 19.5:9 phone: closer
+    /// and more filmic; wider made everything look small on a handheld screen.
+    static let defaultFieldOfView: Float = 40
 
     let rootNode = SCNNode()
     let cameraNode = SCNNode()
@@ -73,7 +73,7 @@ final class CameraRig {
     var pitchRange: ClosedRange<Float> = -1.25 ... 0.28
     var baseFieldOfView: Float = CameraRig.defaultFieldOfView
     /// Extra degrees of FOV at full speed (see `update`'s `fovBoost`).
-    var maxFieldOfViewBoost: Float = 14
+    var maxFieldOfViewBoost: Float = 9
     /// Spring-lag (s) of the focus horizontally / vertically.
     var followSmoothTime: Float = 0.07
     var verticalSmoothTime: Float = 0.15
@@ -140,6 +140,14 @@ final class CameraRig {
     /// as if the player had just looked there.
     func setOrbit(yaw newYaw: Float, pitch newPitch: Float) {
         blurHold = 4
+        yaw = shortestAngle(from: 0, to: newYaw)
+        pitch = clamp(newPitch, pitchRange)
+        timeSinceLook = 0
+        yawVelocity = 0
+    }
+
+    /// Sets yaw / pitch outright (scripted shots), without a cut.
+    func setAngles(yaw newYaw: Float, pitch newPitch: Float) {
         yaw = shortestAngle(from: 0, to: newYaw)
         pitch = clamp(newPitch, pitchRange)
         timeSinceLook = 0

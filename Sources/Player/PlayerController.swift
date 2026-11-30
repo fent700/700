@@ -108,7 +108,24 @@ final class PlayerController {
         case dead(elapsed: TimeInterval)
         /// BUSTED: hands up, then taken away.
         case arrested(elapsed: TimeInterval)
+        /// Back after WASTED: sitting on a bench, cinematic camera, until any control is touched.
+        case resting(elapsed: TimeInterval)
+        /// Getting up off the bench.
+        case standingUp(elapsed: TimeInterval)
     }
+
+    /// 0 … 1: the screen fading to black (WASTED → wake-up).
+    private(set) var screenFade: Float = 0
+    /// Sitting after a respawn: cinematic camera, HUD hidden.
+    var isCinematic: Bool {
+        switch state {
+        case .resting, .standingUp: return true
+        default: return false
+        }
+    }
+    /// Where she wakes up: a plaza bench seat (world, on the seat) and the way it faces.
+    private var wakeSeat: (position: SIMD3<Float>, facing: Float)?
+    private var cinematicYaw: Float = 0
 
     private(set) var state: State = .onFoot
     let avatar: PlayerAvatar
@@ -231,7 +248,7 @@ final class PlayerController {
             if (vehicle as? VehicleController)?.isFlipped == true { return "Exit" }
             return abs(vehicle.speedKmh) <= tuning.maxExitSpeedKmh ? "Exit" : nil
         case .enteringVehicle, .boarding, .exitingVehicle, .jacking, .breakingIn,
-             .ragdoll, .gettingUp, .dead, .arrested:
+             .ragdoll, .gettingUp, .dead, .arrested, .resting, .standingUp:
             return nil
         }
     }
@@ -245,7 +262,7 @@ final class PlayerController {
     /// Knocked down, getting up, dead or arrested: no control.
     var isIncapacitated: Bool {
         switch state {
-        case .ragdoll, .gettingUp, .dead, .arrested: return true
+        case .ragdoll, .gettingUp, .dead, .arrested, .resting, .standingUp: return true
         default: return false
         }
     }
@@ -259,7 +276,7 @@ final class PlayerController {
     /// flying as a ragdoll; `cover` scales it while she's in a car.
     func takeDamage(_ amount: Float, knock: SIMD3<Float>? = nil) {
         switch state {
-        case .dead, .arrested: return
+        case .dead, .arrested, .resting, .standingUp: return
         default: break
         }
         var hit = amount
@@ -315,6 +332,44 @@ final class PlayerController {
         print("[Player] wasted")
     }
 
+    /// After WASTED: on a plaza bench facing the fountain, everything restored,
+    /// the camera slowly circling until a control is touched.
+    private func wakeUp() {
+        respawn()
+        let seat = wakeSeat ?? PlayerController.plazaBench(near: spawnPoint)
+        wakeSeat = seat
+        // Feet on the plaza floor; the seated pose drops her hips onto the seat.
+        avatar.activate(at: SIMD3<Float>(seat.position.x, seat.position.y - 0.45 + avatar.halfHeight + 0.05,
+                                         seat.position.z))
+        heading = seat.facing
+        avatar.setHeading(heading)
+        avatar.sit = 1
+        setHorizontalVelocity(.zero)
+        screenFade = 1
+        cinematicYaw = heading + Float.pi + 0.9       // front three-quarter view
+        cameraRig.baseFieldOfView = 36
+        cameraRig.setOrbit(yaw: cinematicYaw, pitch: -0.06)
+        state = .resting(elapsed: 0)
+        print("[Player] came round on a bench")
+    }
+
+    /// The plaza benches ring the fountain (r 7.6 m, every 45°, facing it):
+    /// the one nearest `point`. Seat surface 0.45 m above the plaza floor.
+    private static func plazaBench(near point: SIMD3<Float>) -> (position: SIMD3<Float>, facing: Float) {
+        var best = SIMD3<Float>(0, 0, 7.6)
+        var bestDistance = Float.greatestFiniteMagnitude
+        for k in 0..<8 {
+            let angle = Float(k) / 8 * 2 * Float.pi
+            let p = SIMD3<Float>(cos(angle), 0, sin(angle)) * 7.6
+            let d = simd_distance(SIMD2<Float>(p.x, p.z), SIMD2<Float>(point.x, point.z))
+            if d < bestDistance { bestDistance = d; best = p }
+        }
+        let floor: Float = 0.15                        // plaza slab (sidewalk height)
+        let outward = simd_normalize(best)
+        let seat = best + outward * 0.05 + SIMD3<Float>(0, floor + 0.45, 0)
+        return (seat, atan2(-outward.x, -outward.z))
+    }
+
     /// Hospital: full health, ammo back, police gone.
     private func respawn() {
         avatar.action = .none
@@ -329,6 +384,8 @@ final class PlayerController {
         reloadTime = 0
         damageGrace = 2
         world.police?.standDownAll()
+        screenFade = 0
+        avatar.sit = 0
         state = .onFoot
     }
 
@@ -393,6 +450,10 @@ final class PlayerController {
             avatar.activate(at: SIMD3<Float>(position.x, max(position.y, ground + avatar.halfHeight + 0.05), position.z))
         case .onFoot, .arrested:
             break
+        case .resting, .standingUp:
+            avatar.sit = 0
+            screenFade = 0
+            cameraRig.baseFieldOfView = CameraRig.defaultFieldOfView
         }
         lockpickProgress = nil
         avatar.action = .none
@@ -521,7 +582,46 @@ final class PlayerController {
             let t = elapsed + deltaTime
             avatar.actionPhase = Float(t) * 0.25          // the flail dies down
             avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: false, deltaTime: Float(deltaTime) * 0.3)
-            if avatar.worldPosition.y < tuning.killPlaneY || t > 5 { respawn() } else { state = .dead(elapsed: t) }
+            // WASTED holds, the screen fades to black, then she comes round on a bench.
+            screenFade = Float(min(max((t - 3.0) / 0.8, 0), 1))
+            if avatar.worldPosition.y < tuning.killPlaneY {
+                respawn()
+            } else if t > 4.0 {
+                wakeUp()
+            } else {
+                state = .dead(elapsed: t)
+            }
+
+        case .resting(let elapsed):
+            let t = elapsed + deltaTime
+            setHorizontalVelocity(.zero)
+            avatar.sit = 1
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: Float(deltaTime))
+            screenFade = Float(max(0, 1 - (t - 0.35) / 1.6))
+            // Any touch takes control back (after the fade, so it isn't skipped by accident).
+            let touched = input.move != .zero || input.look != .zero || input.jumpPressed || input.attackPressed
+                || input.interactPressed || input.sprint || input.focusPressed || input.weaponPressed
+                || input.weaponSelected != nil
+            if t > 1.2, touched {
+                state = .standingUp(elapsed: 0)
+            } else {
+                state = .resting(elapsed: t)
+            }
+
+        case .standingUp(let elapsed):
+            let t = elapsed + deltaTime
+            setHorizontalVelocity(.zero)
+            screenFade = 0
+            avatar.sit = Float(max(0, 1 - t / 0.9))
+            avatar.updateAnimation(groundSpeed: 0, isSprinting: false, isGrounded: true, deltaTime: Float(deltaTime))
+            if t > 0.9 {
+                avatar.sit = 0
+                cameraRig.baseFieldOfView = CameraRig.defaultFieldOfView
+                cameraRig.setOrbit(yaw: heading + Float.pi, pitch: -0.2)
+                state = .onFoot
+            } else {
+                state = .standingUp(elapsed: t)
+            }
 
         case .arrested(let elapsed):
             let t = elapsed + deltaTime
@@ -631,6 +731,17 @@ final class PlayerController {
                              alignSmoothTime: smoothTime,
                              alignPitch: tuning.driveCameraPitch,
                              fovBoost: speedFraction)
+        case .resting, .standingUp:
+            // Cinematic: low, long lens, slowly circling round the bench.
+            let position = avatar.worldPosition
+            lastDriveVelocity = nil
+            cameraRig.motionSpeed = 0
+            if case .resting = state { cinematicYaw += dt * 0.045 }
+            cameraRig.setAngles(yaw: cinematicYaw, pitch: -0.05)
+            cameraRig.followSmoothTime = 0.4
+            cameraRig.verticalSmoothTime = 0.4
+            cameraRig.update(deltaTime: dt, target: position + SIMD3<Float>(0, -0.15, 0), distance: 3.4,
+                             alignYaw: nil, fovBoost: 0)
         case .onFoot, .enteringVehicle, .exitingVehicle, .jacking, .breakingIn,
              .ragdoll, .gettingUp, .dead, .arrested:
             let position = avatar.worldPosition

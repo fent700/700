@@ -17,7 +17,8 @@ struct PlayerVision {
     private var beatClock: Float = 0
 
     mutating func update(deltaTime dt: Float, health: Float, sinceDamage: Float, dead: Bool,
-                         speedKmh: Float, driving: Bool, aiming: Bool, focusing: Bool) -> AtmosphereTechnique.Vision {
+                         speedKmh: Float, driving: Bool, aiming: Bool, focusing: Bool,
+                         fade: Float = 0) -> AtmosphereTechnique.Vision {
         let step = min(max(dt, 0), 0.1)
         func approach(_ value: inout Float, _ target: Float, rate: Float) {
             value += (target - value) * min(step * rate, 1)
@@ -46,6 +47,7 @@ struct PlayerVision {
         vision.red = min(0.68 * low * (0.8 + 0.2 * beat) + 0.45 * flash, 0.9)
         vision.pulse = min(beat, 1)
         vision.flash = flash
+        vision.fade = fade
         return vision
     }
 

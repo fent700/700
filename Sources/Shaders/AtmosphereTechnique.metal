@@ -25,7 +25,7 @@ struct GdaFrame {
     float4 gdaSun;             // direction toward the sun, visibility
     float4 gdaSunColor;        // linear rgb, glow strength
     float4 gdaHaze;            // linear in-scatter rgb, extinction per metre at the ground
-    float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on
+    float4 gdaParams;          // x: reflections on, y: haze height falloff (1/m), z: haze on, w: fade to black
     float4 gdaVision;          // x: bottom shade, y: edge blur, z: desaturation, w: red edges
     float4 gdaVision2;         // x: heartbeat squeeze 0…1, y: width / height, z: flash
 };
@@ -255,6 +255,7 @@ fragment half4 gda_ssr_composite(GdaQuadOut in [[stage_in]],
     color += float3(0.09, 0.0, 0.0) * frame.gdaVision2.z * smoothstep(0.3, 1.0, radial);
     float bottom = smoothstep(0.62, 1.0, in.uv.y);
     color *= 1.0 - vision.x * bottom * bottom;
+    color *= 1.0 - saturate(frame.gdaParams.w);
     return half4(half3(color), half(scene.a));
 }
 

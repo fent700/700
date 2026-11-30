@@ -78,6 +78,9 @@ final class CharacterRig {
         var weapon: Weapon = .none
         var action: Action = .none
         var actionPhase: Float = 0
+        /// 0 standing … 1 seated (bench, waking up after WASTED): thighs level,
+        /// shins down, forearms on the thighs, a slump forward.
+        var sit: Float = 0
         /// Pistol recoil kick, 0 … 1 (decays in the caller).
         var recoil: Float = 0
         /// Pistol aim pitch, radians (+ = up).
@@ -463,6 +466,11 @@ final class CharacterRig {
             // Air: tuck.
             hip = hip * (1 - airBlend) + airBlend * (side == 0 ? 38 : 14) * deg
             knee = knee * (1 - airBlend) + airBlend * (side == 0 ? 70 : 40) * deg
+            if input.sit > 0.001 {
+                let s = min(input.sit, 1)
+                hip += ((side == 0 ? 86 : 80) * deg - hip) * s
+                knee += ((side == 0 ? 96 : 84) * deg - knee) * s
+            }
             let shin = hip - knee
             let footFlat = -shin * (1 - 0.6 * swing * moving)
             let thighDelta = pelvisDelta * rot(-hip, X)
@@ -480,6 +488,18 @@ final class CharacterRig {
         let idleDip = 0.004 * height * (1 - moving) * (0.5 + 0.5 * breath)
         let offset = SIMD3<Float>(0.012 * height * sway * (1 - moving), -groundDrop + bounce - bob * 0.5 - idleDip, 0)
         bodyRoot.simdPosition = bodyRootRestPosition + bodyRootOffsetMatrix * offset
+
+        // Seated: slumped forward a little, head down (just come round).
+        if input.sit > 0.001 {
+            let s = min(input.sit, 1)
+            for bone in spine {
+                let base = delta[ObjectIdentifier(bone)] ?? simd_quatf(angle: 0, axis: Y)
+                delta[ObjectIdentifier(bone)] = simd_slerp(base, rot(0.11, X) * base, s)
+            }
+            spineDelta = simd_slerp(spineDelta, rot(Float(spine.count) * 0.11, X) * spineDelta, s)
+            let headBase = delta[ObjectIdentifier(head)] ?? simd_quatf(angle: 0, axis: Y)
+            delta[ObjectIdentifier(head)] = simd_slerp(headBase, rot(0.32, X) * headBase, s)
+        }
 
         // Arms: hang, swing opposite the legs, flex the elbows; weapon poses blend over.
         for side in 0..<2 {
@@ -522,6 +542,16 @@ final class CharacterRig {
                 let actionLower = spineDelta * simd_quatf(from: armRestDirection[side], to: simd_normalize(pose.1))
                 upper = simd_slerp(upper, actionUpper, actionBlend)
                 lower = simd_slerp(lower, actionLower, actionBlend)
+            }
+            // Seated: forearms resting on the thighs.
+            if input.sit > 0.001 {
+                let lateral: Float = side == 0 ? 1 : -1
+                let sitUpper = spineDelta * simd_quatf(from: armRestDirection[side],
+                                                       to: simd_normalize(SIMD3<Float>(0.12 * lateral, -0.8, 0.5)))
+                let sitLower = spineDelta * simd_quatf(from: armRestDirection[side],
+                                                       to: simd_normalize(SIMD3<Float>(-0.08 * lateral, -0.42, 1)))
+                upper = simd_slerp(upper, sitUpper, min(input.sit, 1))
+                lower = simd_slerp(lower, sitLower, min(input.sit, 1))
             }
             if let clavicle = clavicles[side] { delta[ObjectIdentifier(clavicle)] = spineDelta }
             delta[ObjectIdentifier(arm.root)] = upper
