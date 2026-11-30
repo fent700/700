@@ -57,6 +57,8 @@ final class GameWorld {
     var focusGlow: Float = 0
     /// Vignette, edge blur and low-health vision (composite pass).
     var vision = PlayerVision()
+    /// Daytime pollen / dust motes and falling leaves near plants.
+    private var ambientParticles: AmbientParticles?
 
     // Minimap heading, smoothed so the arrow turns instead of snapping.
     private var minimapHeadingAngle: Float = 0
@@ -117,6 +119,9 @@ final class GameWorld {
         if let city = assets.city {
             lampHeads = city.lampHeads
             coverPoints = city.coverPoints
+            if !city.vegetationPoints.isEmpty {
+                ambientParticles = AmbientParticles(scene: scene, vegetation: city.vegetationPoints)
+            }
             // The city brings its own paved ground, beach and ocean.
             for node in city.chunks + city.colliders + city.heroNodes {
                 scene.rootNode.addChildNode(node)
@@ -385,6 +390,8 @@ final class GameWorld {
         nightLights?.update(darkness: environment.darkness, focus: focus, lampHeads: lampHeads,
                             car: player?.drivenVehicle, time: CACurrentMediaTime(), deltaTime: lastDeltaTime)
         police?.cameraPosition = cameraPosition
+        ambientParticles?.update(focus: focus, cameraForward: lastCameraForward,
+                                 daylight: environment.sunVisibility, deltaTime: lastDeltaTime)
         lastOnFootPlayer = player?.controlMode == .onFoot ? focus : nil
         cityLife?.playerOnFoot = player?.isIncapacitated == false ? lastOnFootPlayer : nil
         if let player, let life = cityLife, life.onPunchPlayer == nil {

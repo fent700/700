@@ -94,12 +94,15 @@ final class CityAsset {
     let lampHeads: [SIMD3<Float>]
     /// Crates, barriers, dumpsters and container stacks (police cover).
     let coverPoints: [CoverPoint]
+    /// Trees / palms (w 1) and shrubs (w 0.4), for the daytime pollen and leaves.
+    let vegetationPoints: [SIMD4<Float>]
 
     init(chunks: [SCNNode], colliders: [SCNNode], heroNodes: [SCNNode], ocean: SCNNode?, water: SCNMaterial?,
          drawCallEstimate: Int, triangleCount: Int, chunkLODs: [ChunkLOD] = [], roads: RoadNetwork? = nil,
-         lampHeads: [SIMD3<Float>] = [], coverPoints: [CoverPoint] = []) {
+         lampHeads: [SIMD3<Float>] = [], coverPoints: [CoverPoint] = [], vegetationPoints: [SIMD4<Float>] = []) {
         self.lampHeads = lampHeads
         self.coverPoints = coverPoints
+        self.vegetationPoints = vegetationPoints
         self.chunkLODs = chunkLODs
         self.roads = roads
         self.chunks = chunks

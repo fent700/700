@@ -122,6 +122,8 @@ final class CityGridBuilder {
     private var zones = VegetationZones()
     /// Crates, barriers, dumpsters… (police take cover behind them).
     private var covers: [CoverPoint] = []
+    /// Trees, palms and shrubs (w = 1 tree / palm, 0.4 shrub): where pollen and leaves drift.
+    private var vegetation: [SIMD4<Float>] = []
     private var coverMaterials: CoverProps.Materials {
         CoverProps.Materials(wood: palette.wood, concrete: palette.roof, steel: palette.metalPlate,
                              paint: palette.rustyMetal)
@@ -281,7 +283,7 @@ final class CityGridBuilder {
         return CityAsset(chunks: nodes, colliders: colliders, heroNodes: heroNodes, ocean: makeOcean(),
                          water: palette.water, drawCallEstimate: drawCalls + heroNodes.count * 3,
                          triangleCount: triangles, chunkLODs: lods, roads: makeRoadNetwork(), lampHeads: lampHeads,
-                         coverPoints: covers)
+                         coverPoints: covers, vegetationPoints: vegetation)
     }
 
     /// Mid: ~35 cm clusters with lighter materials. Far: ~1.6 m clusters,
@@ -850,6 +852,7 @@ final class CityGridBuilder {
                                                yaw: Float.random(in: 0..<(2 * Float.pi), using: &rng),
                                                scale: height)
         heroNodes.append(palm)
+        vegetation.append(SIMD4<Float>(position, 1))
         chunk.poles.addCylinder(radius: 0.22, height: height * 0.92, base: position)
         chunk.blockers.addSphere(radius: height * 0.28, center: position + SIMD3<Float>(0, height * 0.92, 0))
         return true
@@ -897,6 +900,7 @@ final class CityGridBuilder {
                                          material: palette.leafCards, using: &rng)
         }
         chunk.blockers.addSphere(radius: max(radius, height * 0.5) * 0.8, center: position + SIMD3<Float>(0, height * 0.5, 0))
+        vegetation.append(SIMD4<Float>(position, 0.4))
         return true
     }
 
@@ -911,6 +915,7 @@ final class CityGridBuilder {
                                                    yaw: Float.random(in: 0..<(2 * Float.pi), using: &rng),
                                                    scale: height)
         heroNodes.append(instance)
+        vegetation.append(SIMD4<Float>(position, 1))
         let chunk = self.chunk(at: position)
         chunk.poles.addCylinder(radius: trunk, height: height * 0.8, base: position)
         chunk.blockers.addSphere(radius: crown, center: position + SIMD3<Float>(0, height * 0.8, 0))
